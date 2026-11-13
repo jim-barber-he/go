@@ -17,6 +17,25 @@ import (
 // Number of concurrent SSM API calls to allow.
 const ssmConcurrencyLimit = 20
 
+// SSMClientInterface is the subset of the SSM client used by the SSM* functions.
+type SSMClientInterface interface {
+	DeleteParameter(
+		ctx context.Context, params *ssm.DeleteParameterInput, optFns ...func(*ssm.Options),
+	) (*ssm.DeleteParameterOutput, error)
+	DescribeParameters(
+		ctx context.Context, params *ssm.DescribeParametersInput, optFns ...func(*ssm.Options),
+	) (*ssm.DescribeParametersOutput, error)
+	GetParameter(
+		ctx context.Context, params *ssm.GetParameterInput, optFns ...func(*ssm.Options),
+	) (*ssm.GetParameterOutput, error)
+	GetParametersByPath(
+		ctx context.Context, params *ssm.GetParametersByPathInput, optFns ...func(*ssm.Options),
+	) (*ssm.GetParametersByPathOutput, error)
+	PutParameter(
+		ctx context.Context, params *ssm.PutParameterInput, optFns ...func(*ssm.Options),
+	) (*ssm.PutParameterOutput, error)
+}
+
 // SSMParameter represents some of the fields that makes up a parameter in the AWS SSM Parameter Store.
 type SSMParameter struct {
 	AllowedPattern   string              `json:"allowedPattern,omitempty"`
@@ -102,7 +121,7 @@ func SSMClient(cfg aws.Config) *ssm.Client {
 }
 
 // SSMDelete deletes a parameter by name from the SSM parameter store.
-func SSMDelete(ctx context.Context, ssmClient *ssm.Client, name string) error {
+func SSMDelete(ctx context.Context, ssmClient SSMClientInterface, name string) error {
 	_, err := ssmClient.DeleteParameter(ctx, &ssm.DeleteParameterInput{Name: aws.String(name)})
 	if err != nil {
 		return fmt.Errorf("%w: %w", NewParameterDeleteError(name), err)
@@ -114,7 +133,7 @@ func SSMDelete(ctx context.Context, ssmClient *ssm.Client, name string) error {
 // SSMDescribeParameter returns extra fields for an SSM parameter that the GetParameter() call does not cover.
 // If there is no encryption key because the parameter is a String, then the key ID will be an empty string.
 func SSMDescribeParameter(
-	ctx context.Context, ssmClient *ssm.Client, name string,
+	ctx context.Context, ssmClient SSMClientInterface, name string,
 ) (
 	allowedPattern string,
 	description string,
@@ -173,7 +192,7 @@ func SSMDescribeParameter(
 
 // SSMGet returns a populated SSMParameter structure populated with details of a named SSM parameter from the
 // GetParameter() call, and optionally the DescribeParameter() call.
-func SSMGet(ctx context.Context, ssmClient *ssm.Client, name string, describe bool) (SSMParameter, error) {
+func SSMGet(ctx context.Context, ssmClient SSMClientInterface, name string, describe bool) (SSMParameter, error) {
 	var param SSMParameter
 
 	grp := new(errgroup.Group)
@@ -239,7 +258,7 @@ func SSMGet(ctx context.Context, ssmClient *ssm.Client, name string, describe bo
 // SSMList returns a list of parameters below a path in the SSM parameter store.
 // It can optionally recurse through the paths below the supplied path.
 // If the `full` parameter (for full details) is true, it'll describe the parameter to get extra attributes.
-func SSMList(ctx context.Context, ssmClient *ssm.Client, path string, recursive, full bool) ([]SSMParameter, error) {
+func SSMList(ctx context.Context, ssmClient SSMClientInterface, path string, recursive, full bool) ([]SSMParameter, error) {
 	paginator := ssm.NewGetParametersByPathPaginator(ssmClient, &ssm.GetParametersByPathInput{
 		Path:           aws.String(path),
 		Recursive:      aws.Bool(recursive),
@@ -327,7 +346,7 @@ func SSMList(ctx context.Context, ssmClient *ssm.Client, path string, recursive,
 // This function differs from SSMList in that it retrieves parameters unencrypted then tries to decrypt them
 // separately This allows it to handle decryption errors like when the decryption key has been deleted.
 func SSMListSafeDecrypt(
-	ctx context.Context, ssmClient *ssm.Client, path string, recursive, full bool,
+	ctx context.Context, ssmClient SSMClientInterface, path string, recursive, full bool,
 ) ([]SSMParameter, error) {
 	paginator := ssm.NewGetParametersByPathPaginator(ssmClient, &ssm.GetParametersByPathInput{
 		Path:      aws.String(path),
@@ -425,7 +444,7 @@ func SSMListSafeDecrypt(
 // SSMPut creates or updates a parameter in the SSM Parameter store.
 // The name and value comes from a populated SSMParameter struct that is passed to it.
 // If the Type is `SecureString` then it is expected that there is a encryption key ID being passed as well.
-func SSMPut(ctx context.Context, ssmClient *ssm.Client, param *SSMParameter) (int64, error) {
+func SSMPut(ctx context.Context, ssmClient SSMClientInterface, param *SSMParameter) (int64, error) {
 	input := &ssm.PutParameterInput{
 		Name:      aws.String(param.Name),
 		Overwrite: aws.Bool(true),
@@ -437,8 +456,16 @@ func SSMPut(ctx context.Context, ssmClient *ssm.Client, param *SSMParameter) (in
 		input.AllowedPattern = aws.String(param.AllowedPattern)
 	}
 
+	if param.DataType != "" {
+		input.DataType = aws.String(param.DataType)
+	}
+
 	if param.Description != "" {
 		input.Description = aws.String(param.Description)
+	}
+
+	if param.Policies != "" {
+		input.Policies = aws.String(param.Policies)
 	}
 
 	if param.Tier != "" {

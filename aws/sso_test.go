@@ -39,7 +39,7 @@ type mockSSOOIDCClient struct {
 }
 
 func (m *mockSSOOIDCClient) RegisterClient(
-	ctx context.Context, params *ssooidc.RegisterClientInput,
+	ctx context.Context, params *ssooidc.RegisterClientInput, _ ...func(*ssooidc.Options),
 ) (*ssooidc.RegisterClientOutput, error) {
 	if m.registerClientFunc != nil {
 		return m.registerClientFunc(ctx, params)
@@ -49,7 +49,7 @@ func (m *mockSSOOIDCClient) RegisterClient(
 }
 
 func (m *mockSSOOIDCClient) CreateToken(
-	ctx context.Context, params *ssooidc.CreateTokenInput,
+	ctx context.Context, params *ssooidc.CreateTokenInput, _ ...func(*ssooidc.Options),
 ) (*ssooidc.CreateTokenOutput, error) {
 	if m.createTokenFunc != nil {
 		return m.createTokenFunc(ctx, params)
@@ -59,7 +59,7 @@ func (m *mockSSOOIDCClient) CreateToken(
 }
 
 func (m *mockSSOOIDCClient) StartDeviceAuthorization(
-	ctx context.Context, params *ssooidc.StartDeviceAuthorizationInput,
+	ctx context.Context, params *ssooidc.StartDeviceAuthorizationInput, _ ...func(*ssooidc.Options),
 ) (*ssooidc.StartDeviceAuthorizationOutput, error) {
 	if m.startDeviceAuthorizationFunc != nil {
 		return m.startDeviceAuthorizationFunc(ctx, params)
@@ -252,9 +252,7 @@ func TestRefreshSSOToken(t *testing.T) {
 			}
 
 			ctx := context.Background()
-			cfg := aws.Config{} // Empty config for testing.
-
-			refreshed, err := refreshSSOTokenWithClient(ctx, tt.cache, cfg, mockClient)
+			refreshed, err := awsutil.RefreshSSOToken(ctx, tt.cache, mockClient)
 
 			if tt.expectedError {
 				if err == nil {
@@ -471,30 +469,6 @@ func TestCacheFileOperations(t *testing.T) {
 	}
 }
 
-// Helper function to test refreshSSOToken with a mocked client.
-func refreshSSOTokenWithClient(
-	ctx context.Context, cache *awsutil.SsoCacheData, _ aws.Config, ssooidcClient *mockSSOOIDCClient,
-) (*awsutil.SsoCacheData, error) {
-	token, err := ssooidcClient.CreateToken(ctx, &ssooidc.CreateTokenInput{
-		ClientId:     aws.String(cache.ClientID),
-		ClientSecret: aws.String(cache.ClientSecret),
-		GrantType:    aws.String("refresh_token"),
-		RefreshToken: aws.String(cache.RefreshToken),
-	})
-	if err != nil {
-		return nil, fmt.Errorf("refresh token failed: %w", err)
-	}
-
-	cache.AccessToken = *token.AccessToken
-	cache.ExpiresAt = time.Now().UTC().Add(time.Duration(token.ExpiresIn) * time.Second)
-
-	if token.RefreshToken != nil {
-		cache.RefreshToken = *token.RefreshToken
-	}
-
-	return cache, nil
-}
-
 func TestCheckSharedConfig(t *testing.T) {
 	t.Parallel()
 
@@ -632,7 +606,9 @@ func TestSSOTokenWait(t *testing.T) {
 			}
 
 			ctx := context.Background()
-			token, err := ssoTokenWaitWithClient(ctx, mockClient, mockRegisterOutput, mockDeviceAuth)
+			token, err := awsutil.SSOTokenWait(
+				ctx, mockClient, mockRegisterOutput, mockDeviceAuth, 100*time.Millisecond, time.Millisecond,
+			)
 
 			if tt.expectedError {
 				if err == nil {
@@ -659,46 +635,4 @@ func TestSSOTokenWait(t *testing.T) {
 			}
 		})
 	}
-}
-
-// ssoTokenWaitWithClient is a test helper that mimics ssoTokenWait functionality with a mocked client.
-func ssoTokenWaitWithClient(
-	ctx context.Context,
-	ssooidcClient *mockSSOOIDCClient,
-	registerClient *ssooidc.RegisterClientOutput,
-	deviceAuth *ssooidc.StartDeviceAuthorizationOutput,
-) (*ssooidc.CreateTokenOutput, error) {
-	const sleepTime = 1 * time.Millisecond // Use much shorter sleep for testing.
-
-	var createTokenErr error
-
-	timeout := 100 * time.Millisecond // Use much shorter timeout for testing.
-	startTime := time.Now()
-
-	token := new(ssooidc.CreateTokenOutput)
-	for time.Since(startTime) < timeout {
-		token, createTokenErr = ssooidcClient.CreateToken(
-			ctx, &ssooidc.CreateTokenInput{
-				ClientId:     registerClient.ClientId,
-				ClientSecret: registerClient.ClientSecret,
-				DeviceCode:   deviceAuth.DeviceCode,
-				GrantType:    aws.String("urn:ietf:params:oauth:grant-type:device_code"),
-			},
-		)
-		if createTokenErr == nil {
-			return token, nil
-		}
-
-		if strings.Contains(createTokenErr.Error(), "AuthorizationPendingException") {
-			time.Sleep(sleepTime)
-		} else {
-			break
-		}
-	}
-
-	if createTokenErr != nil {
-		return nil, awsutil.ErrSSOTimeout
-	}
-
-	return token, nil
 }
