@@ -194,6 +194,13 @@ func run() int {
 		return ret
 	}
 
+	// Make sure a command to run has been passed.
+	if len(os.Args) < 2 {
+		slog.Error("usage: golock COMMAND [ARGS...]")
+
+		return exitFailure
+	}
+
 	// Control how long the lock is held for.
 	lockGrace := util.GetEnvInt(envLockGrace, defLockGrace)
 	lockRelease := util.GetEnvInt(envLockRelease, defLockRelease)
@@ -291,7 +298,7 @@ func run() int {
 		exitCode = exitTimeout
 	}
 	// Show any errors from trying to run the command that weren't from the command itself.
-	if _, ok := errors.AsType[*exec.ExitError](err); !ok {
+	if _, ok := errors.AsType[*exec.ExitError](err); err != nil && !ok {
 		slog.Error(err.Error())
 	}
 
