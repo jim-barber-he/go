@@ -31,6 +31,25 @@ import (
 	"github.com/pkg/browser"
 )
 
+// How often and for how long to poll for the token in the Device Authorization flow.
+const (
+	ssoTokenWaitInterval = 2 * time.Second
+	ssoTokenWaitTimeout  = time.Minute
+)
+
+// SSOOIDCClientInterface is the subset of the SSO OIDC client used by the SSO login functions.
+type SSOOIDCClientInterface interface {
+	CreateToken(
+		ctx context.Context, params *ssooidc.CreateTokenInput, optFns ...func(*ssooidc.Options),
+	) (*ssooidc.CreateTokenOutput, error)
+	RegisterClient(
+		ctx context.Context, params *ssooidc.RegisterClientInput, optFns ...func(*ssooidc.Options),
+	) (*ssooidc.RegisterClientOutput, error)
+	StartDeviceAuthorization(
+		ctx context.Context, params *ssooidc.StartDeviceAuthorizationInput, optFns ...func(*ssooidc.Options),
+	) (*ssooidc.StartDeviceAuthorizationOutput, error)
+}
+
 // LoginSessionDetails is for passing AWS Profile and Region options to the Login function.
 type LoginSessionDetails struct {
 	Profile string
@@ -110,7 +129,7 @@ func Login(ctx context.Context, details *LoginSessionDetails, clientName string)
 			if time.Now().UTC().After(cache.ExpiresAt) {
 				// Expired, try refresh.
 				if cache.RefreshToken != "" {
-					refreshed, err := refreshSSOToken(ctx, cache, cfg)
+					refreshed, err := refreshSSOToken(ctx, cache, ssooidc.NewFromConfig(cfg))
 					if err == nil {
 						_ = WriteCacheFile(cachePath, refreshed)
 
@@ -154,9 +173,9 @@ func Login(ctx context.Context, details *LoginSessionDetails, clientName string)
 }
 
 // refreshSSOToken attempts to refresh the AWS SSO token using the refresh token stored in the cache.
-func refreshSSOToken(ctx context.Context, cache *SsoCacheData, cfg aws.Config) (*SsoCacheData, error) {
-	ssooidcClient := ssooidc.NewFromConfig(cfg)
-
+func refreshSSOToken(
+	ctx context.Context, cache *SsoCacheData, ssooidcClient SSOOIDCClientInterface,
+) (*SsoCacheData, error) {
 	token, err := ssooidcClient.CreateToken(ctx, &ssooidc.CreateTokenInput{
 		ClientId:     aws.String(cache.ClientID),
 		ClientSecret: aws.String(cache.ClientSecret),
@@ -417,7 +436,9 @@ func ssoLoginWithDeviceAuthorization(
 	}
 
 	// Wait a while for the browser login to be completed.
-	token, err := ssoTokenWait(ctx, ssooidcClient, registerClient, deviceAuth)
+	token, err := ssoTokenWait(
+		ctx, ssooidcClient, registerClient, deviceAuth, ssoTokenWaitTimeout, ssoTokenWaitInterval,
+	)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errGetToken, err)
 	}
@@ -440,18 +461,17 @@ func ssoLoginWithDeviceAuthorization(
 }
 
 // ssoTokenWait polls for the token in the Device Authorization flow after the user has logged in via the web browser.
-// It checks every 2 seconds up to 1 minute for the browser login to be completed.
+// It checks every sleepTime up to timeout for the browser login to be completed.
 func ssoTokenWait(
 	ctx context.Context,
-	ssooidcClient *ssooidc.Client,
+	ssooidcClient SSOOIDCClientInterface,
 	registerClient *ssooidc.RegisterClientOutput,
 	deviceAuth *ssooidc.StartDeviceAuthorizationOutput,
+	timeout time.Duration,
+	sleepTime time.Duration,
 ) (*ssooidc.CreateTokenOutput, error) {
-	const sleepTime = 2 * time.Second
-
 	var createTokenErr error
 
-	timeout := time.Minute
 	startTime := time.Now()
 
 	token := new(ssooidc.CreateTokenOutput)

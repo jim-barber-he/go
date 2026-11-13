@@ -2,7 +2,6 @@ package aws_test
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -47,7 +46,7 @@ type mockSSMClient struct {
 }
 
 func (m *mockSSMClient) DeleteParameter(
-	ctx context.Context, params *ssm.DeleteParameterInput,
+	ctx context.Context, params *ssm.DeleteParameterInput, _ ...func(*ssm.Options),
 ) (*ssm.DeleteParameterOutput, error) {
 	if m.deleteParameterFunc != nil {
 		return m.deleteParameterFunc(ctx, params)
@@ -57,7 +56,7 @@ func (m *mockSSMClient) DeleteParameter(
 }
 
 func (m *mockSSMClient) DescribeParameters(
-	ctx context.Context, params *ssm.DescribeParametersInput,
+	ctx context.Context, params *ssm.DescribeParametersInput, _ ...func(*ssm.Options),
 ) (*ssm.DescribeParametersOutput, error) {
 	if m.describeParametersFunc != nil {
 		return m.describeParametersFunc(ctx, params)
@@ -67,7 +66,8 @@ func (m *mockSSMClient) DescribeParameters(
 }
 
 func (m *mockSSMClient) GetParameter(
-	ctx context.Context, params *ssm.GetParameterInput) (*ssm.GetParameterOutput, error) {
+	ctx context.Context, params *ssm.GetParameterInput, _ ...func(*ssm.Options),
+) (*ssm.GetParameterOutput, error) {
 	if m.getParameterFunc != nil {
 		return m.getParameterFunc(ctx, params)
 	}
@@ -76,7 +76,7 @@ func (m *mockSSMClient) GetParameter(
 }
 
 func (m *mockSSMClient) GetParametersByPath(
-	ctx context.Context, params *ssm.GetParametersByPathInput,
+	ctx context.Context, params *ssm.GetParametersByPathInput, _ ...func(*ssm.Options),
 ) (*ssm.GetParametersByPathOutput, error) {
 	if m.getParametersByPathFunc != nil {
 		return m.getParametersByPathFunc(ctx, params)
@@ -86,25 +86,13 @@ func (m *mockSSMClient) GetParametersByPath(
 }
 
 func (m *mockSSMClient) PutParameter(
-	ctx context.Context, params *ssm.PutParameterInput) (*ssm.PutParameterOutput, error) {
+	ctx context.Context, params *ssm.PutParameterInput, _ ...func(*ssm.Options),
+) (*ssm.PutParameterOutput, error) {
 	if m.putParameterFunc != nil {
 		return m.putParameterFunc(ctx, params)
 	}
 
 	return &ssm.PutParameterOutput{}, nil
-}
-
-// ssmClientInterface defines the interface for SSM client to allow mocking.
-type ssmClientInterface interface {
-	DeleteParameter(ctx context.Context, params *ssm.DeleteParameterInput) (*ssm.DeleteParameterOutput, error)
-
-	DescribeParameters(ctx context.Context, params *ssm.DescribeParametersInput) (*ssm.DescribeParametersOutput, error)
-
-	GetParameter(ctx context.Context, params *ssm.GetParameterInput) (*ssm.GetParameterOutput, error)
-
-	GetParametersByPath(ctx context.Context, params *ssm.GetParametersByPathInput) (*ssm.GetParametersByPathOutput, error)
-
-	PutParameter(ctx context.Context, params *ssm.PutParameterInput) (*ssm.PutParameterOutput, error)
 }
 
 func TestSSMClient(t *testing.T) {
@@ -165,7 +153,7 @@ func TestSSMDelete(t *testing.T) {
 			}
 
 			ctx := context.Background()
-			err := ssmDeleteWithClient(ctx, mockClient, tt.parameterName)
+			err := awsutil.SSMDelete(ctx, mockClient, tt.parameterName)
 
 			if tt.expectedError {
 				if err == nil {
@@ -307,7 +295,7 @@ func TestSSMDescribeParameter(t *testing.T) {
 			}
 
 			ctx := context.Background()
-			allowedPattern, description, keyID, lastModUser, policies, tier, err := ssmDescribeParameterWithClient(
+			allowedPattern, description, keyID, lastModUser, policies, tier, err := awsutil.SSMDescribeParameter(
 				ctx, mockClient, tt.parameterName,
 			)
 
@@ -354,70 +342,16 @@ func TestSSMDescribeParameter(t *testing.T) {
 	}
 }
 
-// Helper functions for testing internal functionality with mocked clients.
-func ssmDeleteWithClient(ctx context.Context, ssmClient ssmClientInterface, name string) error {
-	_, err := ssmClient.DeleteParameter(ctx, &ssm.DeleteParameterInput{Name: aws.String(name)})
-	if err != nil {
-		return fmt.Errorf("%w: %w", awsutil.NewParameterDeleteError(name), err)
+// putRequiresDataTypeAndPolicies is a mock PutParameter that fails unless the DataType and Policies fields are set.
+func putRequiresDataTypeAndPolicies(
+	_ context.Context, params *ssm.PutParameterInput,
+) (*ssm.PutParameterOutput, error) {
+	if aws.ToString(params.DataType) != "aws:ec2:image" ||
+		!strings.Contains(aws.ToString(params.Policies), "Expiration") {
+		return nil, errDataTypeOrPoliciesNotSet
 	}
 
-	return nil
-}
-
-func ssmDescribeParameterWithClient(ctx context.Context, ssmClient ssmClientInterface, name string) (
-	allowedPattern string,
-	description string,
-	keyID string,
-	lastModifiedUser string,
-	policies string,
-	tier types.ParameterTier,
-	err error,
-) {
-	output, err := ssmClient.DescribeParameters(ctx, &ssm.DescribeParametersInput{
-		ParameterFilters: []types.ParameterStringFilter{
-			{
-				Key:    aws.String("Name"),
-				Option: aws.String("Equals"),
-				Values: []string{name},
-			},
-		},
-	})
-	if err != nil {
-		err = fmt.Errorf("%w: %w", awsutil.NewParameterDescribeError(name), err)
-		return
-	}
-
-	if len(output.Parameters) != 1 {
-		err = awsutil.NewOneParameterError(len(output.Parameters))
-		return
-	}
-
-	param := output.Parameters[0]
-
-	allowedPattern = aws.ToString(param.AllowedPattern)
-	description = aws.ToString(param.Description)
-
-	if param.Type == types.ParameterTypeSecureString {
-		keyID = aws.ToString(param.KeyId)
-	}
-
-	lastModifiedUser = aws.ToString(param.LastModifiedUser)
-
-	// param.Policies is of type []types.ParameterInlinePolicy.
-	// We need to take the policy text components to build a JSON array.
-	if len(param.Policies) > 0 {
-		var jsonArray []string
-
-		for _, policy := range param.Policies {
-			jsonArray = append(jsonArray, aws.ToString(policy.PolicyText))
-		}
-
-		policies = "[" + strings.Join(jsonArray, ",") + "]"
-	}
-
-	tier = param.Tier
-
-	return
+	return &ssm.PutParameterOutput{Version: int64(1)}, nil
 }
 
 // errorContains checks if an error message contains a substring.
@@ -609,7 +543,7 @@ func TestSSMGet(t *testing.T) {
 			}
 
 			ctx := context.Background()
-			param, err := ssmGetWithClient(ctx, mockClient, tt.parameterName, tt.describe)
+			param, err := awsutil.SSMGet(ctx, mockClient, tt.parameterName, tt.describe)
 
 			if tt.expectedError {
 				if err == nil {
@@ -675,62 +609,6 @@ func TestSSMGet(t *testing.T) {
 	}
 }
 
-// ssmGetWithClient is a test helper that mimics SSMGet functionality with a mocked client.
-func ssmGetWithClient(
-	ctx context.Context, ssmClient ssmClientInterface, name string, describe bool) (awsutil.SSMParameter, error) {
-	var param awsutil.SSMParameter
-
-	// Simulate the first goroutine that gets parameter.
-	output, err := ssmClient.GetParameter(ctx, &ssm.GetParameterInput{
-		Name:           aws.String(name),
-		WithDecryption: aws.Bool(true),
-	})
-	if err != nil {
-		param.Error = fmt.Sprint(err)
-
-		output, err = ssmClient.GetParameter(ctx, &ssm.GetParameterInput{Name: aws.String(name)})
-		if err != nil {
-			return awsutil.SSMParameter{}, fmt.Errorf("%w: %w", awsutil.NewParameterGetError(name), err)
-		}
-		// Clear the value since it failed to decrypt.
-		output.Parameter.Value = aws.String("")
-	}
-
-	param.ARN = aws.ToString(output.Parameter.ARN)
-
-	// For some reason some SSM parameters had no data type set... These seem to show in the GUI as text.
-	if output.Parameter.DataType == nil {
-		param.DataType = testParamDataType
-	} else {
-		param.DataType = aws.ToString(output.Parameter.DataType)
-	}
-
-	param.LastModifiedDate = aws.ToTime(output.Parameter.LastModifiedDate)
-	param.Name = aws.ToString(output.Parameter.Name)
-	param.Type = string(output.Parameter.Type)
-	param.Value = aws.ToString(output.Parameter.Value)
-	param.Version = output.Parameter.Version
-
-	// Simulate the second goroutine for describe if requested.
-	if describe {
-		allowedPattern, description, keyID, lastModifiedUser, policies, tier, err := ssmDescribeParameterWithClient(
-			ctx, ssmClient, name,
-		)
-		if err != nil {
-			return awsutil.SSMParameter{}, fmt.Errorf("%w: %w", awsutil.ErrGoRoutine, err)
-		}
-
-		param.AllowedPattern = allowedPattern
-		param.Description = description
-		param.KeyID = keyID
-		param.LastModifiedUser = lastModifiedUser
-		param.Policies = policies
-		param.Tier = tier
-	}
-
-	return param, nil
-}
-
 func TestSSMPut(t *testing.T) {
 	t.Parallel()
 
@@ -792,6 +670,20 @@ func TestSSMPut(t *testing.T) {
 			expectedError:   false,
 		},
 		{
+			name: "successful put with data type and policies",
+			parameter: &awsutil.SSMParameter{
+				DataType: "aws:ec2:image",
+				Name:     "/test/policy-parameter",
+				Policies: `[{"Type":"Expiration","Version":"1.0","Attributes":{"Timestamp":"2027-01-01T00:00:00Z"}}]`,
+				Tier:     types.ParameterTierAdvanced,
+				Type:     testParamType,
+				Value:    "ami-12345678",
+			},
+			mockFunc:        putRequiresDataTypeAndPolicies,
+			expectedVersion: 1,
+			expectedError:   false,
+		},
+		{
 			name: "parameter validation error",
 			parameter: &awsutil.SSMParameter{
 				Name:  "/invalid/parameter",
@@ -828,7 +720,7 @@ func TestSSMPut(t *testing.T) {
 			}
 
 			ctx := context.Background()
-			version, err := ssmPutWithClient(ctx, mockClient, tt.parameter)
+			version, err := awsutil.SSMPut(ctx, mockClient, tt.parameter)
 
 			if tt.expectedError {
 				if err == nil {
@@ -851,39 +743,6 @@ func TestSSMPut(t *testing.T) {
 			}
 		})
 	}
-}
-
-// ssmPutWithClient is a test helper that mimics SSMPut functionality with a mocked client.
-func ssmPutWithClient(ctx context.Context, ssmClient ssmClientInterface, param *awsutil.SSMParameter) (int64, error) {
-	input := &ssm.PutParameterInput{
-		Name:      aws.String(param.Name),
-		Overwrite: aws.Bool(true),
-		Type:      types.ParameterType(param.Type),
-		Value:     aws.String(param.Value),
-	}
-
-	if param.AllowedPattern != "" {
-		input.AllowedPattern = aws.String(param.AllowedPattern)
-	}
-
-	if param.Description != "" {
-		input.Description = aws.String(param.Description)
-	}
-
-	if param.Tier != "" {
-		input.Tier = param.Tier
-	}
-
-	if types.ParameterType(param.Type) == types.ParameterTypeSecureString {
-		input.KeyId = aws.String(param.KeyID)
-	}
-
-	output, err := ssmClient.PutParameter(ctx, input)
-	if err != nil {
-		return -1, fmt.Errorf("%w: %w", awsutil.NewParameterPutError(param.Name), err)
-	}
-
-	return output.Version, nil
 }
 
 func TestSSMParameterPrint(t *testing.T) {
