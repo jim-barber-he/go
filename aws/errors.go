@@ -11,6 +11,7 @@ var (
 
 	errCacheFileRead      = errors.New("failed to read cache file")
 	errCacheFileWrite     = errors.New("failed to write cache file")
+	errCreateToken        = errors.New("failed to create token")
 	errDirCreate          = errors.New("failed to create directory")
 	errGetCachePath       = errors.New("failed to get cache file path")
 	errGetToken           = errors.New("failed to get token")

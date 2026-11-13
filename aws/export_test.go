@@ -21,7 +21,8 @@ func SSOTokenWait(
 	registerClient *ssooidc.RegisterClientOutput,
 	deviceAuth *ssooidc.StartDeviceAuthorizationOutput,
 	timeout time.Duration,
-	sleepTime time.Duration,
+	defaultInterval time.Duration,
+	slowDown time.Duration,
 ) (*ssooidc.CreateTokenOutput, error) {
-	return ssoTokenWait(ctx, ssooidcClient, registerClient, deviceAuth, timeout, sleepTime)
+	return ssoTokenWait(ctx, ssooidcClient, registerClient, deviceAuth, timeout, defaultInterval, slowDown)
 }
