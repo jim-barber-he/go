@@ -530,6 +530,26 @@ func TestCheckSharedConfig(t *testing.T) {
 	}
 }
 
+// createTokenAfterError returns a mock CreateToken that fails with firstErr on the first call, then succeeds.
+func createTokenAfterError(
+	firstErr error,
+) func(ctx context.Context, params *ssooidc.CreateTokenInput) (*ssooidc.CreateTokenOutput, error) {
+	callCount := 0
+
+	return func(_ context.Context, _ *ssooidc.CreateTokenInput) (*ssooidc.CreateTokenOutput, error) {
+		callCount++
+		if callCount == 1 {
+			return nil, firstErr
+		}
+
+		return &ssooidc.CreateTokenOutput{
+			AccessToken:  aws.String(ssoAccessToken),
+			ExpiresIn:    3600,
+			RefreshToken: aws.String(ssoRefreshToken),
+		}, nil
+	}
+}
+
 func TestSSOTokenWait(t *testing.T) {
 	t.Parallel()
 
@@ -553,38 +573,34 @@ func TestSSOTokenWait(t *testing.T) {
 			expectedError: false,
 		},
 		{
-			name: "authorization pending then success",
-			mockCreateToken: func() func(
-				ctx context.Context, params *ssooidc.CreateTokenInput,
-			) (*ssooidc.CreateTokenOutput, error) {
-				callCount := 0
-
-				return func(
-					_ context.Context, _ *ssooidc.CreateTokenInput,
-				) (*ssooidc.CreateTokenOutput, error) {
-					callCount++
-					if callCount == 1 {
-						return nil, errAuthorizationPending
-					}
-
-					return &ssooidc.CreateTokenOutput{
-						AccessToken:  aws.String(ssoAccessToken),
-						ExpiresIn:    3600,
-						RefreshToken: aws.String(ssoRefreshToken),
-					}, nil
-				}
-			}(),
-			expectedError: false,
+			name:            "authorization pending then success",
+			mockCreateToken: createTokenAfterError(&types.AuthorizationPendingException{}),
+			expectedError:   false,
 		},
 		{
-			name: "persistent error",
+			name:            "slow down then success",
+			mockCreateToken: createTokenAfterError(&types.SlowDownException{}),
+			expectedError:   false,
+		},
+		{
+			name: "authorization pending until timeout",
+			mockCreateToken: func(
+				_ context.Context, _ *ssooidc.CreateTokenInput,
+			) (*ssooidc.CreateTokenOutput, error) {
+				return nil, &types.AuthorizationPendingException{}
+			},
+			expectedError: true,
+			errorContains: "SSO login attempt timed out",
+		},
+		{
+			name: "other error returned immediately",
 			mockCreateToken: func(
 				_ context.Context, _ *ssooidc.CreateTokenInput,
 			) (*ssooidc.CreateTokenOutput, error) {
 				return nil, errPersistentError
 			},
 			expectedError: true,
-			errorContains: "SSO login attempt timed out",
+			errorContains: "persistent error",
 		},
 	}
 
@@ -607,7 +623,8 @@ func TestSSOTokenWait(t *testing.T) {
 
 			ctx := context.Background()
 			token, err := awsutil.SSOTokenWait(
-				ctx, mockClient, mockRegisterOutput, mockDeviceAuth, 100*time.Millisecond, time.Millisecond,
+				ctx, mockClient, mockRegisterOutput, mockDeviceAuth,
+				100*time.Millisecond, time.Millisecond, time.Millisecond,
 			)
 
 			if tt.expectedError {

@@ -18,7 +18,6 @@ import (
 	"net/url"
 	"os"
 	"path"
-	"strings"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -33,8 +32,9 @@ import (
 
 // How often and for how long to poll for the token in the Device Authorization flow.
 const (
-	ssoTokenWaitInterval = 2 * time.Second
-	ssoTokenWaitTimeout  = time.Minute
+	ssoTokenSlowDownIncrement = 5 * time.Second
+	ssoTokenWaitInterval      = 2 * time.Second
+	ssoTokenWaitTimeout       = time.Minute
 )
 
 // SSOOIDCClientInterface is the subset of the SSO OIDC client used by the SSO login functions.
@@ -437,7 +437,8 @@ func ssoLoginWithDeviceAuthorization(
 
 	// Wait a while for the browser login to be completed.
 	token, err := ssoTokenWait(
-		ctx, ssooidcClient, registerClient, deviceAuth, ssoTokenWaitTimeout, ssoTokenWaitInterval,
+		ctx, ssooidcClient, registerClient, deviceAuth,
+		ssoTokenWaitTimeout, ssoTokenWaitInterval, ssoTokenSlowDownIncrement,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errGetToken, err)
@@ -461,43 +462,50 @@ func ssoLoginWithDeviceAuthorization(
 }
 
 // ssoTokenWait polls for the token in the Device Authorization flow after the user has logged in via the web browser.
-// It checks every sleepTime up to timeout for the browser login to be completed.
+// It polls at the interval returned by StartDeviceAuthorization, or every defaultInterval if none was returned, until
+// timeout. Each SlowDownException increases the interval by slowDown.
 func ssoTokenWait(
 	ctx context.Context,
 	ssooidcClient SSOOIDCClientInterface,
 	registerClient *ssooidc.RegisterClientOutput,
 	deviceAuth *ssooidc.StartDeviceAuthorizationOutput,
 	timeout time.Duration,
-	sleepTime time.Duration,
+	defaultInterval time.Duration,
+	slowDown time.Duration,
 ) (*ssooidc.CreateTokenOutput, error) {
-	var createTokenErr error
+	ctx, cancel := context.WithTimeoutCause(ctx, timeout, ErrSSOTimeout)
+	defer cancel()
 
-	startTime := time.Now()
+	interval := defaultInterval
+	if deviceAuth.Interval > 0 {
+		interval = time.Duration(deviceAuth.Interval) * time.Second
+	}
 
-	token := new(ssooidc.CreateTokenOutput)
-	for time.Since(startTime) < timeout {
-		token, createTokenErr = ssooidcClient.CreateToken(
-			ctx, &ssooidc.CreateTokenInput{
-				ClientId:     registerClient.ClientId,
-				ClientSecret: registerClient.ClientSecret,
-				DeviceCode:   deviceAuth.DeviceCode,
-				GrantType:    aws.String("urn:ietf:params:oauth:grant-type:device_code"),
-			},
-		)
-		if createTokenErr == nil {
+	input := &ssooidc.CreateTokenInput{
+		ClientId:     registerClient.ClientId,
+		ClientSecret: registerClient.ClientSecret,
+		DeviceCode:   deviceAuth.DeviceCode,
+		GrantType:    aws.String("urn:ietf:params:oauth:grant-type:device_code"),
+	}
+
+	for {
+		token, err := ssooidcClient.CreateToken(ctx, input)
+		if err == nil {
 			return token, nil
 		}
 
-		if strings.Contains(createTokenErr.Error(), "AuthorizationPendingException") {
-			time.Sleep(sleepTime)
+		if _, ok := errors.AsType[*types.SlowDownException](err); ok {
+			interval += slowDown
+		} else if _, ok := errors.AsType[*types.AuthorizationPendingException](err); !ok && ctx.Err() == nil {
+			return nil, fmt.Errorf("%w: %w", errCreateToken, err)
+		}
+
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("%w: %w", errCreateToken, context.Cause(ctx))
+		case <-time.After(interval):
 		}
 	}
-
-	if createTokenErr != nil {
-		return nil, ErrSSOTimeout
-	}
-
-	return token, nil
 }
 
 // CheckSharedConfig checks for a valid shared config from the user's AWS Profile to see if it has valid SSO session
