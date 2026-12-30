@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
@@ -35,7 +36,7 @@ var putLong = heredoc.Doc(`
 	By default it will use the alias/parameter_store_key KMS key to encrypt the value, but you can supply a key via
 	--key-id.
 
-	If the --verbose flag is shown, the value stored will be shown.
+	If the --verbose flag is used, the value stored will be shown.
 `)
 
 var (
@@ -57,7 +58,9 @@ var (
 			return doPut(cmd.Context(), args)
 		},
 		SilenceErrors: true,
-		ValidArgsFunction: func(_ *cobra.Command, args []string, _ string) ([]string, cobra.ShellCompDirective) {
+		ValidArgsFunction: func(
+			_ *cobra.Command, args []string, _ string,
+		) ([]string, cobra.ShellCompDirective) {
 			return putCompletionHelp(args)
 		},
 	}
@@ -69,11 +72,12 @@ func init() {
 	rootCmd.AddCommand(putCmd)
 
 	putCmd.Flags().StringVar(
-		&putOpts.allowedPattern, "allowed-pattern", "", "A regular expression used to validate the parameter value",
+		&putOpts.allowedPattern, "allowed-pattern", "",
+		"A regular expression used to validate the parameter value",
 	)
 	putCmd.Flags().StringVar(&putOpts.dataType, "data-type", "", "The data type for a String parameter")
 	putCmd.Flags().StringVar(
-		&putOpts.description, "description", "", "Information  about the parameter that you want to add",
+		&putOpts.description, "description", "", "Information about the parameter that you want to add",
 	)
 	putCmd.Flags().StringVarP(&putOpts.file, "file", "f", "", "Get the value from the file contents")
 	putCmd.Flags().StringVar(
@@ -233,7 +237,6 @@ func getPutValue(args []string) (string, error) {
 }
 
 // isPutValueUnchanged checks if the parameter has no changes.
-// The empty string checks are because if not supplied, those attributes will not be changed in the SSM parameter store.
 func isPutValueUnchanged(
 	ctx context.Context, ssmClient *ssm.Client, param string, ssmParam aws.SSMParameter,
 ) (bool, error) {
@@ -242,13 +245,23 @@ func isPutValueUnchanged(
 		return false, fmt.Errorf("%w: %w", errGetSSMParameter, err)
 	}
 
-	return (par.AllowedPattern == ssmParam.AllowedPattern || ssmParam.AllowedPattern == "") &&
-			(par.DataType == ssmParam.DataType || par.DataType == "text" && ssmParam.DataType == "") &&
-			(par.Description == ssmParam.Description || ssmParam.Description == "") &&
-			(par.KeyID == ssmParam.KeyID || ssmParam.KeyID == "") &&
-			(par.Policies == ssmParam.Policies || ssmParam.Policies == "") &&
-			(par.Tier == ssmParam.Tier || ssmParam.Tier == "") &&
-			par.Type == ssmParam.Type &&
-			par.Value == ssmParam.Value,
-		nil
+	return paramUnchanged(par, ssmParam), nil
+}
+
+// paramUnchanged reports whether putting the requested parameter over the current one would change nothing.
+// Attributes not supplied in the request are not changed in the SSM parameter store, so they always match.
+func paramUnchanged(current, requested aws.SSMParameter) bool {
+	return unchangedOrUnset(current.AllowedPattern, requested.AllowedPattern) &&
+		current.DataType == cmp.Or(requested.DataType, "text") &&
+		unchangedOrUnset(current.Description, requested.Description) &&
+		unchangedOrUnset(current.KeyID, requested.KeyID) &&
+		unchangedOrUnset(current.Policies, requested.Policies) &&
+		unchangedOrUnset(string(current.Tier), string(requested.Tier)) &&
+		current.Type == requested.Type &&
+		current.Value == requested.Value
+}
+
+// unchangedOrUnset reports whether a requested attribute is unset or matches the current value.
+func unchangedOrUnset(current, requested string) bool {
+	return requested == "" || current == requested
 }

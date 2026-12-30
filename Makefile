@@ -11,23 +11,17 @@ build clean install run:
 fix:
 	go fix --diff ./...
 
-lint lintall vet:
-	$(MAKE) -C aws $@
-	$(MAKE) -C golock $@
-	$(MAKE) -C k8s $@
-	$(MAKE) -C kubectl-plugins/kubectl-n $@
-	$(MAKE) -C kubectl-plugins/kubectl-p $@
-	$(MAKE) -C ssm $@
-	$(MAKE) -C texttable $@
-	$(MAKE) -C util $@
+lint:
+	golangci-lint run ./...
+
+lintall:
+	golangci-lint run --default all --disable depguard,exhaustruct,exhaustruct_v5,gomodguard,wsl ./... || true
 
 test:
-	$(MAKE) -C aws $@
-	$(MAKE) -C k8s $@
-	$(MAKE) -C kubectl-plugins/kubectl-n $@
-	$(MAKE) -C kubectl-plugins/kubectl-p $@
-	$(MAKE) -C texttable $@
-	$(MAKE) -C util $@
+	go test ./...
+
+vet:
+	go vet ./...
 
 update:
 	go get go@latest

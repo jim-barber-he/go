@@ -113,9 +113,10 @@ func getRedisOptions() *redis.Options {
 	}
 
 	if tlsEnabled := util.GetEnvBool(envLockTLS, defLockTLS); tlsEnabled {
+		skipVerify := util.GetEnvBool(envLockTLSSkipVerify, defLockTLSSkipVerify)
 		opts.TLSConfig = &tls.Config{
 			MinVersion:         tls.VersionTLS12,
-			InsecureSkipVerify: util.GetEnvBool(envLockTLSSkipVerify, defLockTLSSkipVerify),
+			InsecureSkipVerify: skipVerify, //nolint:gosec // Set by CRONLOCK_TLS_SKIP_VERIFY.
 		}
 	}
 
@@ -168,6 +169,14 @@ func resetKey(ctx context.Context, rdb *redis.Client, redisKey string) int {
 func run() int {
 	ctx := context.Background()
 
+	// Make sure a command to run has been passed, unless resetting a lock named by CRONLOCK_KEY.
+	resettingNamedKey := util.GetEnv(envLockReset, defLockReset) == "yes" && os.Getenv(envLockKey) != ""
+	if len(os.Args) < 2 && !resettingNamedKey {
+		slog.Error("usage: golock COMMAND [ARGS...]")
+
+		return exitFailure
+	}
+
 	// Connect to Redis.
 	rdb, err := redisConnect(ctx, getRedisOptions())
 	if err != nil {
@@ -192,13 +201,6 @@ func run() int {
 	// If envLockReset is true, this will remove redisKey from Redis and return a 2xx code.
 	if ret := resetKey(ctx, rdb, redisKey); ret != 0 {
 		return ret
-	}
-
-	// Make sure a command to run has been passed.
-	if len(os.Args) < 2 {
-		slog.Error("usage: golock COMMAND [ARGS...]")
-
-		return exitFailure
 	}
 
 	// Control how long the lock is held for.
@@ -290,7 +292,7 @@ func run() int {
 
 	// Run command with an optional timeout.
 	timeout := util.GetEnvInt(envLockTimeout, defLockTimeout)
-	exitCode, err := util.RunWithTimeout(timeout, os.Args[1], os.Args[2:]...)
+	exitCode, err := util.RunWithTimeout(ctx, timeout, os.Args[1], os.Args[2:]...)
 
 	if timeout > 0 && exitCode == util.ExitCodeProcessKilled {
 		slog.Error(fmt.Sprintf("emergency: had to kill [%s] after %ds timeout", command, timeout))

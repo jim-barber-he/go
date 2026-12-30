@@ -249,7 +249,7 @@ func SSMGet(ctx context.Context, ssmClient SSMClientInterface, name string, desc
 
 	err := grp.Wait()
 	if err != nil {
-		return SSMParameter{}, fmt.Errorf("%w: %w", ErrGoRoutine, err)
+		return SSMParameter{}, err //nolint:wrapcheck // The goroutines' errors already have context.
 	}
 
 	return param, nil
@@ -258,7 +258,9 @@ func SSMGet(ctx context.Context, ssmClient SSMClientInterface, name string, desc
 // SSMList returns a list of parameters below a path in the SSM parameter store.
 // It can optionally recurse through the paths below the supplied path.
 // If the `full` parameter (for full details) is true, it'll describe the parameter to get extra attributes.
-func SSMList(ctx context.Context, ssmClient SSMClientInterface, path string, recursive, full bool) ([]SSMParameter, error) {
+func SSMList(
+	ctx context.Context, ssmClient SSMClientInterface, path string, recursive, full bool,
+) ([]SSMParameter, error) {
 	paginator := ssm.NewGetParametersByPathPaginator(ssmClient, &ssm.GetParametersByPathInput{
 		Path:           aws.String(path),
 		Recursive:      aws.Bool(recursive),
@@ -435,7 +437,7 @@ func SSMListSafeDecrypt(
 
 	err := grp.Wait()
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrGoRoutine, err)
+		return nil, err //nolint:wrapcheck // The goroutines' errors already have context.
 	}
 
 	return result, nil

@@ -76,7 +76,9 @@ var (
 			return doList(cmd.Context(), args)
 		},
 		SilenceErrors: true,
-		ValidArgsFunction: func(_ *cobra.Command, args []string, _ string) ([]string, cobra.ShellCompDirective) {
+		ValidArgsFunction: func(
+			_ *cobra.Command, args []string, _ string,
+		) ([]string, cobra.ShellCompDirective) {
 			return listCompletionHelp(args)
 		},
 	}
@@ -92,15 +94,18 @@ func init() {
 	listCmd.Flags().BoolVar(&listOpts.json, "json", false, "Display the output as JSON")
 	listCmd.Flags().BoolVarP(&listOpts.noValue, "no-value", "n", false, "Do not show the parameter value")
 	listCmd.Flags().BoolVarP(
-		&listOpts.recursive, "recursive", "r", false, "Recursively list parameters below the parameter store path",
+		&listOpts.recursive, "recursive", "r", false,
+		"Recursively list parameters below the parameter store path",
 	)
-	listCmd.Flags().BoolVarP(&listOpts.safeDecrypt, "safe-decrypt", "s", false, "Slower decrypt that can handle errors")
+	listCmd.Flags().BoolVarP(
+		&listOpts.safeDecrypt, "safe-decrypt", "s", false, "Slower decrypt that can handle errors",
+	)
 	listCmd.Flags().BoolVarP(
 		&listOpts.verbose, "verbose", "v", false, "Show Name, Value, and Type fields for each parameter",
 	)
 }
 
-// listCompletionHelp provides shell completion help for the delete command.
+// listCompletionHelp provides shell completion help for the list command.
 func listCompletionHelp(args []string) ([]string, cobra.ShellCompDirective) {
 	var completionHelp []cobra.Completion
 
@@ -144,7 +149,7 @@ func doList(ctx context.Context, args []string) error {
 
 	params, err := listParameters(ctx, ssmClient, path)
 	if err != nil {
-		return fmt.Errorf("%w: %w", errListSSMParameters, err)
+		return err
 	}
 
 	displayListParameters(params)
@@ -235,18 +240,19 @@ func displayVerbose(param aws.SSMParameter) {
 
 // listParameters fetches the SSM parameters handling how decryption is performed based on the safeDecrypt flag.
 func listParameters(ctx context.Context, ssmClient *ssm.Client, path string) ([]aws.SSMParameter, error) {
-	if listOpts.safeDecrypt {
-		params, err := aws.SSMListSafeDecrypt(ctx, ssmClient, path, listOpts.recursive, listOpts.full)
-		if err != nil {
-			return nil, fmt.Errorf("%w", err)
-		}
+	var (
+		params []aws.SSMParameter
+		err    error
+	)
 
-		return params, nil
+	if listOpts.safeDecrypt {
+		params, err = aws.SSMListSafeDecrypt(ctx, ssmClient, path, listOpts.recursive, listOpts.full)
+	} else {
+		params, err = aws.SSMList(ctx, ssmClient, path, listOpts.recursive, listOpts.full)
 	}
 
-	params, err := aws.SSMList(ctx, ssmClient, path, listOpts.recursive, listOpts.full)
 	if err != nil {
-		return nil, fmt.Errorf("%w", err)
+		return nil, fmt.Errorf("%w: %s: %w", errListSSMParameters, path, err)
 	}
 
 	return params, nil

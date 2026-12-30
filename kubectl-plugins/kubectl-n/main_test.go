@@ -54,32 +54,65 @@ func TestGetNodeStatus(t *testing.T) {
 		{
 			conditions: []v1.NodeCondition{
 				{Type: v1.NodeReady, Status: v1.ConditionTrue, Message: msgKubletHealthy},
-				{Type: "ContainerRuntimeUnhealthy", Status: v1.ConditionTrue, Message: "Container runtime is unhealthy"},
-				{Type: "CorruptDockerOverlay2", Status: v1.ConditionTrue, Message: "Docker overlay is corrupt"},
+				{
+					Type:    "ContainerRuntimeUnhealthy",
+					Status:  v1.ConditionTrue,
+					Message: "Container runtime is unhealthy",
+				},
+				{
+					Type:    "CorruptDockerOverlay2",
+					Status:  v1.ConditionTrue,
+					Message: "Docker overlay is corrupt",
+				},
 				{Type: "CPUPressure", Status: v1.ConditionTrue, Message: "CPU is overloaded"},
 				{Type: v1.NodeDiskPressure, Status: v1.ConditionTrue, Message: msgDiskIsFull},
-				{Type: "FrequentContainerdRestart", Status: v1.ConditionTrue, Message: "Containerd is restarting"},
-				{Type: "FrequentDockerRestart", Status: v1.ConditionTrue, Message: "Docker is restarting"},
-				{Type: "FrequentKubeletRestart", Status: v1.ConditionTrue, Message: "Kubelet is restarting"},
-				{Type: "FrequentUnregisterNetDevice", Status: v1.ConditionTrue, Message: "Network device is unregistering"},
+				{
+					Type:    "FrequentContainerdRestart",
+					Status:  v1.ConditionTrue,
+					Message: "Containerd is restarting",
+				},
+				{
+					Type:    "FrequentDockerRestart",
+					Status:  v1.ConditionTrue,
+					Message: "Docker is restarting",
+				},
+				{
+					Type:    "FrequentKubeletRestart",
+					Status:  v1.ConditionTrue,
+					Message: "Kubelet is restarting",
+				},
+				{
+					Type:    "FrequentUnregisterNetDevice",
+					Status:  v1.ConditionTrue,
+					Message: "Network device is unregistering",
+				},
 				{Type: "KernelDeadlock", Status: v1.ConditionTrue, Message: "Kernel is dead"},
 				{Type: "KubeletUnhealthy", Status: v1.ConditionTrue, Message: msgKubletUnHealthy},
 				{Type: v1.NodeMemoryPressure, Status: v1.ConditionTrue, Message: "Memory is full"},
 				{Type: v1.NodeNetworkUnavailable, Status: v1.ConditionTrue, Message: "Network is down"},
 				{Type: "OutOfDisk", Status: v1.ConditionTrue, Message: msgDiskIsFull},
 				{Type: v1.NodePIDPressure, Status: v1.ConditionTrue, Message: "PID is full"},
-				{Type: "ReadonlyFilesystem", Status: v1.ConditionTrue, Message: "Filesystem is read-only"},
+				{
+					Type:    "ReadonlyFilesystem",
+					Status:  v1.ConditionTrue,
+					Message: "Filesystem is read-only",
+				},
 			},
 			status: "x",
 			messages: []string{
-				"Node condition ContainerRuntimeUnhealthy is now: True, message: \"Container runtime is unhealthy\"",
-				"Node condition CorruptDockerOverlay2 is now: True, message: \"Docker overlay is corrupt\"",
+				"Node condition ContainerRuntimeUnhealthy is now: True, " +
+					"message: \"Container runtime is unhealthy\"",
+				"Node condition CorruptDockerOverlay2 is now: True, " +
+					"message: \"Docker overlay is corrupt\"",
 				"Node condition CPUPressure is now: True, message: \"CPU is overloaded\"",
 				"Node condition DiskPressure is now: True, message: \"Disk is full\"",
-				"Node condition FrequentContainerdRestart is now: True, message: \"Containerd is restarting\"",
+				"Node condition FrequentContainerdRestart is now: True, " +
+					"message: \"Containerd is restarting\"",
 				"Node condition FrequentDockerRestart is now: True, message: \"Docker is restarting\"",
-				"Node condition FrequentKubeletRestart is now: True, message: \"Kubelet is restarting\"",
-				"Node condition FrequentUnregisterNetDevice is now: True, message: \"Network device is unregistering\"",
+				"Node condition FrequentKubeletRestart is now: True, " +
+					"message: \"Kubelet is restarting\"",
+				"Node condition FrequentUnregisterNetDevice is now: True, " +
+					"message: \"Network device is unregistering\"",
 				"Node condition KernelDeadlock is now: True, message: \"Kernel is dead\"",
 				"Node condition KubeletUnhealthy is now: True, message: \"Kubelet is unhealthy\"",
 				"Node condition MemoryPressure is now: True, message: \"Memory is full\"",

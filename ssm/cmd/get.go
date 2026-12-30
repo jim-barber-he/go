@@ -51,7 +51,9 @@ var (
 			return doGet(cmd.Context(), args)
 		},
 		SilenceErrors: true,
-		ValidArgsFunction: func(_ *cobra.Command, args []string, _ string) ([]string, cobra.ShellCompDirective) {
+		ValidArgsFunction: func(
+			_ *cobra.Command, args []string, _ string,
+		) ([]string, cobra.ShellCompDirective) {
 			return getCompletionHelp(args)
 		},
 	}
@@ -67,7 +69,7 @@ func init() {
 	getCmd.Flags().BoolVar(&getOpts.json, "json", false, "Output the parameter in JSON format")
 }
 
-// getCompletionHelp provides shell completion help for the delete command.
+// getCompletionHelp provides shell completion help for the get command.
 func getCompletionHelp(args []string) ([]string, cobra.ShellCompDirective) {
 	var completionHelp []cobra.Completion
 
@@ -76,7 +78,8 @@ func getCompletionHelp(args []string) ([]string, cobra.ShellCompDirective) {
 		completionHelp = cobra.AppendActiveHelp(completionHelp, "dev, test*, or prod*")
 	case len(args) == 1:
 		completionHelp = cobra.AppendActiveHelp(
-			completionHelp, "The path of the SSM parameter, optionally followed by a colon and version number",
+			completionHelp,
+			"The path of the SSM parameter, optionally followed by a colon and version number",
 		)
 	default:
 		completionHelp = cobra.AppendActiveHelp(completionHelp, "No more arguments")
@@ -85,7 +88,7 @@ func getCompletionHelp(args []string) ([]string, cobra.ShellCompDirective) {
 	return completionHelp, cobra.ShellCompDirectiveNoFileComp
 }
 
-// validateGetOptions validates the list command options.
+// validateGetOptions validates the get command options.
 func validateGetOptions() error {
 	if getOpts.brief && getOpts.full {
 		return newBriefAndFullError()

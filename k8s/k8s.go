@@ -4,6 +4,7 @@ Package k8s provides common Kubernetes functions to be used by other packages.
 package k8s
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -125,8 +126,8 @@ func KubeConfig() string {
 }
 
 // ListNodes returns a list of Kubernetes nodes.
-func ListNodes(client kubernetes.Interface) (*v1.NodeList, error) {
-	nodes, err := client.CoreV1().Nodes().List(context.Background(), metav1.ListOptions{})
+func ListNodes(ctx context.Context, client kubernetes.Interface) (*v1.NodeList, error) {
+	nodes, err := client.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errGettingNodes, err)
 	}
@@ -136,13 +137,15 @@ func ListNodes(client kubernetes.Interface) (*v1.NodeList, error) {
 
 // ListPods returns a list of Kubernetes pods.
 // If namespace is an empty string then pods from all namespaces are returned.
-func ListPods(client kubernetes.Interface, namespace, labelSelector string) (*v1.PodList, error) {
+func ListPods(
+	ctx context.Context, client kubernetes.Interface, namespace, labelSelector string,
+) (*v1.PodList, error) {
 	listOptions := metav1.ListOptions{}
 	if labelSelector != "" {
 		listOptions.LabelSelector = labelSelector
 	}
 
-	pods, err := client.CoreV1().Pods(namespace).List(context.Background(), listOptions)
+	pods, err := client.CoreV1().Pods(namespace).List(ctx, listOptions)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errGettingPods, err)
 	}
@@ -178,6 +181,24 @@ func Namespace(kubeContext string) string {
 	}
 
 	return ns
+}
+
+// NodeAZ returns the letter of the AWS availability zone that a node is in, such as "a" for ap-southeast-2a.
+func NodeAZ(node *v1.Node) string {
+	return util.LastSplitItem(node.Labels["topology.kubernetes.io/zone"], "")
+}
+
+// NodeInstanceGroup returns the kOps instance group or EKS node group that a node belongs to.
+func NodeInstanceGroup(node *v1.Node) string {
+	return cmp.Or(
+		node.Labels["kops.k8s.io/instancegroup"],
+		node.Labels["eks.amazonaws.com/nodegroup"],
+	)
+}
+
+// NodeIsSpot reports whether a node is an AWS spot instance.
+func NodeIsSpot(node *v1.Node) bool {
+	return node.Labels["node-role.kubernetes.io/spot-worker"] != ""
 }
 
 // PodDetails returns details on pods as you would see in the READY, STATUS, and RESTARTS columns of kubectl output.
@@ -237,7 +258,8 @@ func PodDetails(pod *v1.Pod) PodInfo {
 		switch {
 		case icStatus.State.Terminated != nil && icStatus.State.Terminated.ExitCode == 0:
 			continue
-		case IsRestartableInitContainer(initContainers[icStatus.Name]) && icStatus.Started != nil && *icStatus.Started:
+		case IsRestartableInitContainer(initContainers[icStatus.Name]) &&
+			icStatus.Started != nil && *icStatus.Started:
 			if icStatus.Ready {
 				readyContainers++
 			}
@@ -302,7 +324,8 @@ func PodDetails(pod *v1.Pod) PodInfo {
 			}
 		}
 
-		// Change pod status back to "Running" if there is at least one container still reporting as "Running" status.
+		// Change pod status back to "Running" if there is at least one container still reporting as "Running"
+		// status.
 		if status == "Completed" && hasRunning {
 			if HasPodReadyCondition(pod.Status.Conditions) {
 				status = "Running"

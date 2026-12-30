@@ -37,9 +37,9 @@ And also it is an exercise in me learning Golang.
 - `CRONLOCK_VERBOSE` set to `yes` to print debug messages. default: `no`
 - `CRONLOCK_TIMEOUT` how long the command can run before it gets issued a `kill -9`. default: `0`; no timeout
 - `CRONLOCK_TLS` use TLS to connect to Redis. default `false`
-- `CRONLOCK_TLS_SKIP_VERIFY` donot verify TLS certificates when using TLS connections. default `false`;
+- `CRONLOCK_TLS_SKIP_VERIFY` do not verify TLS certificates when using TLS connections. default `false`;
   certificates are verified.
-- `CRONLOCK_RESET` removes the lock and exits immediately. Needs to golock arguments passed in order to remove the right lock.
+- `CRONLOCK_RESET` removes the lock and exits immediately. Needs the golock arguments passed in order to remove the right lock.
 
 ## Exit Codes
 

@@ -57,12 +57,7 @@ var (
 // Execute adds all child commands to the root command and sets flags appropriately.
 // This is called by main.main(). It only needs to happen once to the rootCmd.
 func Execute(ctx context.Context) error {
-	err := rootCmd.ExecuteContext(ctx)
-	if err != nil {
-		return fmt.Errorf("%w", err)
-	}
-
-	return nil
+	return rootCmd.ExecuteContext(ctx) //nolint:wrapcheck // main adds the context.
 }
 
 func init() {
