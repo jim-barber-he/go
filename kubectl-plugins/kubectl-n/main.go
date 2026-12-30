@@ -10,8 +10,10 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"io"
 	"log"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 
@@ -72,7 +74,7 @@ func main() {
 	flag.Parse()
 
 	if *version {
-		util.DisplayVersion("kubectl-n")
+		util.DisplayVersion(os.Stdout, "kubectl-n")
 
 		return
 	}
@@ -153,7 +155,7 @@ func displayNodes(nodes []v1.Node, wide, unhealthy, noHeaders bool) {
 	}
 
 	// Display any warning messages for the nodes.
-	printWarnings(warnings)
+	printWarnings(os.Stdout, warnings)
 }
 
 // createTableRow creates a tableRow struct from a v1.Node struct.
@@ -275,15 +277,15 @@ func getNodeStatus(conditions []v1.NodeCondition) (string, []string) {
 	return status, messages
 }
 
-// printWarnings displays any warning messages that were collected for the nodes.
-func printWarnings(warnings map[string][]string) {
+// printWarnings writes any warning messages that were collected for the nodes to out.
+func printWarnings(out io.Writer, warnings map[string][]string) {
 	for _, nodeName := range slices.Sorted(maps.Keys(warnings)) {
 		messages := warnings[nodeName]
 		if len(messages) > 0 {
-			fmt.Println()
+			fmt.Fprintln(out)
 
 			for _, message := range messages {
-				fmt.Printf("%s: %s\n", nodeName, message)
+				fmt.Fprintf(out, "%s: %s\n", nodeName, message)
 			}
 		}
 	}

@@ -113,7 +113,7 @@ func main() {
 	flag.Parse()
 
 	if opts.version {
-		util.DisplayVersion("kubectl-p")
+		util.DisplayVersion(os.Stdout, "kubectl-p")
 
 		return
 	}

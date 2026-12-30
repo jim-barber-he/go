@@ -131,8 +131,6 @@ func validatePutOptions(opts *putOptions) error {
 		return errInvalidDataType
 	}
 
-	// TODO: Validate --keyID here by checking if it exists?
-
 	if opts.tier != "" && !slices.Contains(types.ParameterTier("").Values(), types.ParameterTier(opts.tier)) {
 		return newInvalidTierError()
 	}

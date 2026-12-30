@@ -1,6 +1,12 @@
 linters:
   enable:
     - wsl_v5
+  exclusions:
+    rules:
+      - linters:
+          - funlen
+          - goconst
+        path: _test\.go
   settings:
     errcheck:
       exclude-functions:
@@ -8,4 +14,11 @@ linters:
         - fmt.Fprintln
     lll:
       tab-width: 8
+    varnamelen:
+      ignore-names:
+        - fd
+        - ip
+        - m
+        - tt
+        - w
 version: "2"
