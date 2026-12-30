@@ -288,23 +288,9 @@ func ssoLoginWithPKCE(
 	}
 
 	codeVerifier := GenerateCodeVerifier()
-	codeChallenge := GenerateCodeChallenge(codeVerifier)
-
-	authURL := fmt.Sprintf(
-		"https://oidc.%s.amazonaws.com/authorize"+
-			"?response_type=code"+
-			"&client_id=%s"+
-			"&redirect_uri=%s"+
-			"&state=%s"+
-			"&code_challenge_method=S256"+
-			"&scopes=%s"+
-			"&code_challenge=%s",
-		sharedConfig.SSOSession.SSORegion,
-		url.QueryEscape(*registerClient.ClientId),
-		url.QueryEscape(redirectURI),
-		expectedState,
-		url.QueryEscape("sso:account:access"),
-		codeChallenge,
+	authURL := buildAuthURL(
+		sharedConfig.SSOSession.SSORegion, *registerClient.ClientId, redirectURI, expectedState,
+		GenerateCodeChallenge(codeVerifier),
 	)
 
 	fmt.Fprintf(os.Stderr, "Opening browser for login. If it doesn't open, go to:\n%s\n", authURL)
@@ -314,20 +300,9 @@ func ssoLoginWithPKCE(
 		return nil, fmt.Errorf("%w: %w", errOpenBrowser, err)
 	}
 
-	// Read the authorization code from the local callback server.
-	var code string
-
-	select {
-	case result := <-resultChan:
-		if result.err != nil {
-			return nil, result.err
-		}
-
-		code = result.code
-	case <-ctx.Done():
-		return nil, fmt.Errorf("%w: %w", errBrowserLogin, context.Cause(ctx))
-	case <-time.After(pkceLoginTimeout):
-		return nil, ErrSSOTimeout
+	code, err := waitForAuthCode(ctx, resultChan)
+	if err != nil {
+		return nil, err
 	}
 
 	// Create the OIDC token.
@@ -343,21 +318,67 @@ func ssoLoginWithPKCE(
 		return nil, fmt.Errorf("%w: %w", errGetToken, err)
 	}
 
+	return newSsoCacheData(sharedConfig, registerClient, token), nil
+}
+
+// buildAuthURL returns the URL of the AWS SSO authorization page that the user logs in with in the PKCE flow.
+func buildAuthURL(region, clientID, redirectURI, state, codeChallenge string) string {
+	return fmt.Sprintf(
+		"https://oidc.%s.amazonaws.com/authorize"+
+			"?response_type=code"+
+			"&client_id=%s"+
+			"&redirect_uri=%s"+
+			"&state=%s"+
+			"&code_challenge_method=S256"+
+			"&scopes=%s"+
+			"&code_challenge=%s",
+		region,
+		url.QueryEscape(clientID),
+		url.QueryEscape(redirectURI),
+		state,
+		url.QueryEscape("sso:account:access"),
+		codeChallenge,
+	)
+}
+
+// waitForAuthCode waits for the local callback server to receive the authorization code after the user logs in.
+// It gives up when ctx is cancelled or after pkceLoginTimeout.
+func waitForAuthCode(ctx context.Context, resultChan <-chan callbackResult) (string, error) {
+	select {
+	case result := <-resultChan:
+		if result.err != nil {
+			return "", result.err
+		}
+
+		return result.code, nil
+	case <-ctx.Done():
+		return "", fmt.Errorf("%w: %w", errBrowserLogin, context.Cause(ctx))
+	case <-time.After(pkceLoginTimeout):
+		return "", ErrSSOTimeout
+	}
+}
+
+// newSsoCacheData returns the cache file data for a newly created token.
+func newSsoCacheData(
+	sharedConfig config.SharedConfig,
+	registerClient *ssooidc.RegisterClientOutput,
+	token *ssooidc.CreateTokenOutput,
+) *SsoCacheData {
 	var refreshToken string
 	if token.RefreshToken != nil {
 		refreshToken = *token.RefreshToken
 	}
 
 	return &SsoCacheData{
-		StartURL:              ssoStartURL,
+		StartURL:              sharedConfig.SSOSession.SSOStartURL,
 		Region:                sharedConfig.SSOSession.SSORegion,
 		AccessToken:           *token.AccessToken,
-		ExpiresAt:             time.Now().UTC().Add(time.Duration(token.ExpiresIn) * time.Second),
+		ExpiresAt:             time.Unix(time.Now().Unix()+int64(token.ExpiresIn), 0).UTC(),
 		ClientID:              *registerClient.ClientId,
 		ClientSecret:          *registerClient.ClientSecret,
 		RegistrationExpiresAt: time.Unix(registerClient.ClientSecretExpiresAt, 0).UTC(),
 		RefreshToken:          refreshToken,
-	}, nil
+	}
 }
 
 // GenerateCodeVerifier creates a high-entropy PKCE code_verifier.
@@ -518,21 +539,7 @@ func ssoLoginWithDeviceAuthorization(
 		return nil, fmt.Errorf("%w: %w", errGetToken, err)
 	}
 
-	var refreshToken string
-	if token.RefreshToken != nil {
-		refreshToken = *token.RefreshToken
-	}
-
-	return &SsoCacheData{
-		StartURL:              ssoStartURL,
-		Region:                sharedConfig.SSOSession.SSORegion,
-		AccessToken:           *token.AccessToken,
-		ExpiresAt:             time.Unix(time.Now().Unix()+int64(token.ExpiresIn), 0).UTC(),
-		ClientID:              *registerClient.ClientId,
-		ClientSecret:          *registerClient.ClientSecret,
-		RegistrationExpiresAt: time.Unix(registerClient.ClientSecretExpiresAt, 0).UTC(),
-		RefreshToken:          refreshToken,
-	}, nil
+	return newSsoCacheData(sharedConfig, registerClient, token), nil
 }
 
 // ssoTokenWait polls for the token in the Device Authorization flow after the user has logged in via the web browser.
@@ -660,6 +667,7 @@ func ReadCacheFile(cacheFilePath string) (*SsoCacheData, error) {
 // WriteCacheFile writes the contents of the valid credentials received after an AWS SSO login to a file.
 // It is expected that the correct cache file path is passed in as retrieved via the GetCacheFilePath() function.
 func WriteCacheFile(cacheFilePath string, cacheFileData *SsoCacheData) error {
+	//nolint:gosec // The cache file must hold the token; it is 0600.
 	marshaledJSON, err := json.Marshal(cacheFileData)
 	if err != nil {
 		return fmt.Errorf("%w: %w", errMarshalJSON, err)
