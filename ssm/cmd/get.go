@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 
 	"github.com/MakeNowJust/heredoc/v2"
 	"github.com/aws/aws-sdk-go-v2/service/ssm/types"
@@ -17,9 +18,11 @@ type getOptions struct {
 	brief bool
 	full  bool
 	json  bool
+	root  *rootOptions
 }
 
-var getLong = heredoc.Doc(`
+// getLong is the long description for the get command.
+const getLong = `
 	Retrieve a parameter from the AWS SSM parameter store for a given environment.
 
 	By default it will retrieve and show just the parameter's value.
@@ -30,17 +33,19 @@ var getLong = heredoc.Doc(`
 	It doesn't make sense to pass both the --brief and --full flags together.
 
 	You can also add a :$VERSION_NUMBER suffix to the parameter name to retrieve a specific version of a parameter.
-`)
+`
 
-var (
-	// getCmd represents the get command.
-	getCmd = &cobra.Command{
+// newGetCmd returns the get command.
+func newGetCmd(root *rootOptions) *cobra.Command {
+	opts := &getOptions{root: root}
+
+	getCmd := &cobra.Command{
 		Use:   "get [flags] ENVIRONMENT PARAMETER[:VERSION_NUMBER]",
 		Short: "Retrieve a parameter from the AWS SSM parameter store",
-		Long:  getLong,
+		Long:  heredoc.Doc(getLong),
 		Args:  cobra.ExactArgs(2),
 		PreRunE: func(_ *cobra.Command, args []string) error {
-			err := validateGetOptions()
+			err := validateGetOptions(opts)
 			if err != nil {
 				return err
 			}
@@ -48,7 +53,7 @@ var (
 			return validateEnvironment(args[0])
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return doGet(cmd.Context(), args)
+			return doGet(cmd.Context(), cmd.OutOrStdout(), opts, args)
 		},
 		SilenceErrors: true,
 		ValidArgsFunction: func(
@@ -58,15 +63,11 @@ var (
 		},
 	}
 
-	getOpts getOptions
-)
+	getCmd.Flags().BoolVar(&opts.brief, "brief", false, "Show the parameter name and value")
+	getCmd.Flags().BoolVarP(&opts.full, "full", "f", false, "Show all details for the parameter")
+	getCmd.Flags().BoolVar(&opts.json, "json", false, "Output the parameter in JSON format")
 
-func init() {
-	rootCmd.AddCommand(getCmd)
-
-	getCmd.Flags().BoolVar(&getOpts.brief, "brief", false, "Show the parameter name and value")
-	getCmd.Flags().BoolVarP(&getOpts.full, "full", "f", false, "Show all details for the parameter")
-	getCmd.Flags().BoolVar(&getOpts.json, "json", false, "Output the parameter in JSON format")
+	return getCmd
 }
 
 // getCompletionHelp provides shell completion help for the get command.
@@ -89,8 +90,8 @@ func getCompletionHelp(args []string) ([]string, cobra.ShellCompDirective) {
 }
 
 // validateGetOptions validates the get command options.
-func validateGetOptions() error {
-	if getOpts.brief && getOpts.full {
+func validateGetOptions(opts *getOptions) error {
+	if opts.brief && opts.full {
 		return newBriefAndFullError()
 	}
 
@@ -100,18 +101,18 @@ func validateGetOptions() error {
 // doGet fetches a parameter from the SSM parameter store.
 // args[0] is the name of the AWS Profile to use when accessing the SSM parameter store.
 // args[1] is the path of the SSM parameter to get.
-func doGet(ctx context.Context, args []string) error {
-	ssmClient, err := getSSMClient(ctx, args[0])
+func doGet(ctx context.Context, out io.Writer, opts *getOptions, args []string) error {
+	ssmClient, err := getSSMClient(ctx, opts.root, args[0])
 	if err != nil {
 		return err
 	}
 
 	param := getSSMPath(args[0], args[1])
 
-	par, err := aws.SSMGet(ctx, ssmClient, param, getOpts.full)
+	par, err := aws.SSMGet(ctx, ssmClient, param, opts.full)
 	if err != nil {
 		if _, ok := errors.AsType[*types.ParameterNotFound](err); ok {
-			fmt.Printf("Parameter %s is not found.", args[1])
+			fmt.Fprintf(out, "Parameter %s is not found.", args[1])
 
 			return nil
 		}
@@ -119,31 +120,36 @@ func doGet(ctx context.Context, args []string) error {
 		return fmt.Errorf("%w: %w", errGetSSMParameter, err)
 	}
 
+	return displayGetParameter(out, opts, &par)
+}
+
+// displayGetParameter writes a parameter to out formatted according to the command line flags.
+func displayGetParameter(out io.Writer, opts *getOptions, par *aws.SSMParameter) error {
 	switch {
-	case getOpts.brief && getOpts.json:
+	case opts.brief && opts.json:
 		b, err := util.MarshalWithFields(par, "name", "value")
 		if err != nil {
 			return fmt.Errorf("failed to marshal parameter to JSON: %w", err)
 		}
 
-		fmt.Println(string(b))
+		fmt.Fprintln(out, string(b))
 
-	case getOpts.brief:
-		fmt.Printf("%s = %s\n", par.Name, par.Value)
+	case opts.brief:
+		fmt.Fprintf(out, "%s = %s\n", par.Name, par.Value)
 
-	case getOpts.full:
-		par.Print(false, getOpts.json)
+	case opts.full:
+		par.Print(out, false, opts.json)
 
-	case getOpts.json:
+	case opts.json:
 		b, err := util.MarshalWithFields(par, "value")
 		if err != nil {
 			return fmt.Errorf("failed to marshal parameter to JSON: %w", err)
 		}
 
-		fmt.Println(string(b))
+		fmt.Fprintln(out, string(b))
 
 	default:
-		fmt.Println(par.Value)
+		fmt.Fprintln(out, par.Value)
 	}
 
 	return nil

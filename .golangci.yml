@@ -4,6 +4,7 @@ linters:
   settings:
     errcheck:
       exclude-functions:
+        - fmt.Fprintf
         - fmt.Fprintln
     lll:
       tab-width: 8

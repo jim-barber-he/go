@@ -23,7 +23,8 @@ type rootOptions struct {
 	region  string
 }
 
-var rootLong = heredoc.Doc(`
+// rootLong is the long description for the root command.
+const rootLong = `
 	A tool for manipulating parameters in the AWS SSM Parameter Store.
 
 	The tool is somewhat tailored to the environment at my workplace.
@@ -38,29 +39,21 @@ var rootLong = heredoc.Doc(`
 	The 'minikube' in the path is a legacy path for the development environments at my work place.
 	The '/helm/' prefix for all of them is a strange naming convention where the name of the product using these
 	parameters was used for the initial path.
-`)
+`
 
-// rootCmd represents the base command when called without any subcommands.
-var (
-	rootCmd = &cobra.Command{
+// newRootCmd returns the base command with all of the child commands added.
+func newRootCmd() *cobra.Command {
+	opts := &rootOptions{}
+
+	rootCmd := &cobra.Command{
 		Use:   "ssm",
 		Short: "Manipulate SSM parameter store entries",
-		Long:  rootLong,
+		Long:  heredoc.Doc(rootLong),
 		PersistentPreRun: func(cmd *cobra.Command, _ []string) {
 			cmd.SilenceUsage = true
 		},
 	}
 
-	rootOpts rootOptions
-)
-
-// Execute adds all child commands to the root command and sets flags appropriately.
-// This is called by main.main(). It only needs to happen once to the rootCmd.
-func Execute(ctx context.Context) error {
-	return rootCmd.ExecuteContext(ctx) //nolint:wrapcheck // main adds the context.
-}
-
-func init() {
 	// Get the terminal width for use with my templates below.
 	cols := getTerminalWidth()
 
@@ -83,19 +76,31 @@ func init() {
 	)
 	rootCmd.SetUsageTemplate(usageTemplate)
 
-	rootCmd.PersistentFlags().StringVar(&rootOpts.profile, "profile", "", "AWS profile to use")
-	rootCmd.PersistentFlags().StringVar(&rootOpts.region, "region", defaultRegion, "AWS region to use")
+	rootCmd.PersistentFlags().StringVar(&opts.profile, "profile", "", "AWS profile to use")
+	rootCmd.PersistentFlags().StringVar(&opts.region, "region", defaultRegion, "AWS region to use")
 
 	// Disable the default completion that expands filenames.
 	rootCmd.CompletionOptions.SetDefaultShellCompDirective(cobra.ShellCompDirectiveNoFileComp)
+
+	rootCmd.AddCommand(newDeleteCmd(opts), newGetCmd(opts), newListCmd(opts), newPutCmd(opts), newVersionCmd())
+
+	return rootCmd
+}
+
+// Execute builds the commands and runs the one selected by the command line arguments.
+// This is called by main.main().
+func Execute(ctx context.Context) error {
+	rootCmd := newRootCmd() //nolint:contextcheck // The commands get ctx from cmd.Context() when executed.
+
+	return rootCmd.ExecuteContext(ctx) //nolint:wrapcheck // main adds the context.
 }
 
 // getAWSProfile takes an environment name and returns an AWS Profile based on what is used at my workplace.
 // Note that if --profile was passed, then that will take precedence.
-func getAWSProfile(environment string) string {
+func getAWSProfile(opts *rootOptions, environment string) string {
 	// The --profile command line option takes precedence.
-	if rootOpts.profile != "" {
-		return rootOpts.profile
+	if opts.profile != "" {
+		return opts.profile
 	}
 
 	// Determine the AWS profile based on the environment.
@@ -124,11 +129,11 @@ func getDefaultRegion() string {
 	}
 }
 
-// getSSMClient returns an SSM client based on the provided environment name.
-func getSSMClient(ctx context.Context, environment string) (*ssm.Client, error) {
-	profile := getAWSProfile(environment)
+// getSSMClient returns an SSM client based on the provided environment name and the --profile and --region flags.
+func getSSMClient(ctx context.Context, opts *rootOptions, environment string) (*ssm.Client, error) {
+	profile := getAWSProfile(opts, environment)
 
-	cfg, err := aws.Login(ctx, &aws.LoginSessionDetails{Profile: profile, Region: rootOpts.region}, "ssm")
+	cfg, err := aws.Login(ctx, &aws.LoginSessionDetails{Profile: profile, Region: opts.region}, "ssm")
 	if err != nil {
 		return nil, err //nolint:wrapcheck // Login errors already have context.
 	}

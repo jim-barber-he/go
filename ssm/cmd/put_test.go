@@ -1,10 +1,11 @@
-package cmd
+package cmd_test
 
 import (
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/service/ssm/types"
 	"github.com/jim-barber-he/go/aws"
+	"github.com/jim-barber-he/go/ssm/cmd"
 )
 
 const (
@@ -12,7 +13,7 @@ const (
 	testValue = "value"
 )
 
-// currentParam returns the parameter as it is in the SSM parameter store for the paramUnchanged tests.
+// currentParam returns the parameter as it is in the SSM parameter store for the ParamUnchanged tests.
 func currentParam() aws.SSMParameter {
 	return aws.SSMParameter{
 		AllowedPattern: "^[a-z]+$",
@@ -77,7 +78,7 @@ func TestParamUnchanged(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			if got := paramUnchanged(currentParam(), tt.requested); got != tt.expected {
+			if got := cmd.ParamUnchanged(currentParam(), tt.requested); got != tt.expected {
 				t.Errorf("expected %v, got %v", tt.expected, got)
 			}
 		})
@@ -90,7 +91,7 @@ func TestParamUnchangedDefaultDataType(t *testing.T) {
 	current := currentParam()
 	current.DataType = "aws:ec2:image"
 
-	if paramUnchanged(current, aws.SSMParameter{Type: testType, Value: testValue}) {
+	if cmd.ParamUnchanged(current, aws.SSMParameter{Type: testType, Value: testValue}) {
 		t.Error("expected a change when the current data type is not text and none was requested")
 	}
 }

@@ -254,6 +254,16 @@ func TestWrapLine(t *testing.T) {
 			width:    12,
 			expected: "foo bar baz",
 		},
+		{
+			str:      "  two leading spaces",
+			width:    11,
+			expected: "  two\nleading\nspaces",
+		},
+		{
+			str:      "  two leading spaces",
+			width:    13,
+			expected: "  two leading\nspaces",
+		},
 	}
 
 	for _, tt := range tests {

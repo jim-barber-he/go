@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"strings"
 	"time"
 
@@ -54,18 +55,18 @@ type SSMParameter struct {
 	Version          int64               `json:"version"`
 }
 
-// Print displays the SSMParameter to the screen, optionally excluding the value.
+// Print writes the SSMParameter to out, optionally excluding the value.
 // The json parameter controls if the output is in JSON format or not.
-func (p *SSMParameter) Print(hideValue, json bool) {
+func (p *SSMParameter) Print(out io.Writer, hideValue, json bool) {
 	if json {
-		printJSON(*p, hideValue)
+		printJSON(out, *p, hideValue)
 	} else {
-		printText(*p, hideValue)
+		printText(out, *p, hideValue)
 	}
 }
 
 // printJSON is a helper function to print an SSMParameter in JSON format.
-func printJSON(param SSMParameter, hideValue bool) {
+func printJSON(out io.Writer, param SSMParameter, hideValue bool) {
 	var (
 		err      error
 		jsonData []byte
@@ -78,40 +79,40 @@ func printJSON(param SSMParameter, hideValue bool) {
 	}
 
 	if err != nil {
-		fmt.Printf("Error converting SSMParameter to JSON: %v\n", err)
+		fmt.Fprintf(out, "Error converting SSMParameter to JSON: %v\n", err)
 
 		return
 	}
 
-	fmt.Println(string(jsonData))
+	fmt.Fprintln(out, string(jsonData))
 }
 
 // printText is a helper function to print an SSMParameter in text format.
-func printText(param SSMParameter, hideValue bool) {
-	printTextIfNotEmpty("AllowedPattern", param.AllowedPattern)
-	fmt.Printf("ARN: %s\n", param.ARN)
-	fmt.Printf("DataType: %s\n", param.DataType)
-	printTextIfNotEmpty("Description", param.Description)
-	printTextIfNotEmpty("Error", param.Error)
-	printTextIfNotEmpty("KeyID", param.KeyID)
-	fmt.Printf("LastModifiedDate: %s\n", param.LastModifiedDate)
-	printTextIfNotEmpty("LastModifiedUser", param.LastModifiedUser)
-	fmt.Printf("Name: %s\n", param.Name)
-	printTextIfNotEmpty("Policies", param.Policies)
-	printTextIfNotEmpty("Tier", string(param.Tier))
-	fmt.Printf("Type: %s\n", param.Type)
+func printText(out io.Writer, param SSMParameter, hideValue bool) {
+	printTextIfNotEmpty(out, "AllowedPattern", param.AllowedPattern)
+	fmt.Fprintf(out, "ARN: %s\n", param.ARN)
+	fmt.Fprintf(out, "DataType: %s\n", param.DataType)
+	printTextIfNotEmpty(out, "Description", param.Description)
+	printTextIfNotEmpty(out, "Error", param.Error)
+	printTextIfNotEmpty(out, "KeyID", param.KeyID)
+	fmt.Fprintf(out, "LastModifiedDate: %s\n", param.LastModifiedDate)
+	printTextIfNotEmpty(out, "LastModifiedUser", param.LastModifiedUser)
+	fmt.Fprintf(out, "Name: %s\n", param.Name)
+	printTextIfNotEmpty(out, "Policies", param.Policies)
+	printTextIfNotEmpty(out, "Tier", string(param.Tier))
+	fmt.Fprintf(out, "Type: %s\n", param.Type)
 
 	if !hideValue {
-		fmt.Printf("Value: %s\n", param.Value)
+		fmt.Fprintf(out, "Value: %s\n", param.Value)
 	}
 
-	fmt.Printf("Version: %d\n", param.Version)
+	fmt.Fprintf(out, "Version: %d\n", param.Version)
 }
 
 // printTextIfNotEmpty is a helper function to print a field if it is not empty.
-func printTextIfNotEmpty(label, value string) {
+func printTextIfNotEmpty(out io.Writer, label, value string) {
 	if value != "" {
-		fmt.Printf("%s: %s\n", label, value)
+		fmt.Fprintf(out, "%s: %s\n", label, value)
 	}
 }
 

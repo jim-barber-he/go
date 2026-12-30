@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"slices"
 
@@ -22,12 +23,14 @@ type putOptions struct {
 	file           string
 	keyID          string
 	policies       string
+	root           *rootOptions
 	secure         bool
 	tier           string
 	verbose        bool
 }
 
-var putLong = heredoc.Doc(`
+// putLong is the long description for the put command.
+const putLong = `
 	Store a parameter and its value in the AWS SSM parameter store.
 
 	The value to be stored can be passed directly on the command line or read from a file via the --file flag.
@@ -37,17 +40,19 @@ var putLong = heredoc.Doc(`
 	--key-id.
 
 	If the --verbose flag is used, the value stored will be shown.
-`)
+`
 
-var (
-	// putCmd represents the put command.
-	putCmd = &cobra.Command{
+// newPutCmd returns the put command.
+func newPutCmd(root *rootOptions) *cobra.Command {
+	opts := &putOptions{root: root}
+
+	putCmd := &cobra.Command{
 		Use:   "put [flags] ENVIRONMENT PARAMETER VALUE\n  ssm put [flags] ENVIRONMENT PARAMETER --file FILE",
 		Short: "Store a parameter and its value in the AWS SSM parameter store",
-		Long:  putLong,
+		Long:  heredoc.Doc(putLong),
 		Args:  cobra.RangeArgs(2, 3),
 		PreRunE: func(_ *cobra.Command, args []string) error {
-			err := validatePutOptions()
+			err := validatePutOptions(opts)
 			if err != nil {
 				return err
 			}
@@ -55,52 +60,48 @@ var (
 			return validateEnvironment(args[0])
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return doPut(cmd.Context(), args)
+			return doPut(cmd.Context(), cmd.OutOrStdout(), opts, args)
 		},
 		SilenceErrors: true,
 		ValidArgsFunction: func(
 			_ *cobra.Command, args []string, _ string,
 		) ([]string, cobra.ShellCompDirective) {
-			return putCompletionHelp(args)
+			return putCompletionHelp(opts, args)
 		},
 	}
 
-	putOpts putOptions
-)
-
-func init() {
-	rootCmd.AddCommand(putCmd)
-
 	putCmd.Flags().StringVar(
-		&putOpts.allowedPattern, "allowed-pattern", "",
+		&opts.allowedPattern, "allowed-pattern", "",
 		"A regular expression used to validate the parameter value",
 	)
-	putCmd.Flags().StringVar(&putOpts.dataType, "data-type", "", "The data type for a String parameter")
+	putCmd.Flags().StringVar(&opts.dataType, "data-type", "", "The data type for a String parameter")
 	putCmd.Flags().StringVar(
-		&putOpts.description, "description", "", "Information about the parameter that you want to add",
+		&opts.description, "description", "", "Information about the parameter that you want to add",
 	)
-	putCmd.Flags().StringVarP(&putOpts.file, "file", "f", "", "Get the value from the file contents")
+	putCmd.Flags().StringVarP(&opts.file, "file", "f", "", "Get the value from the file contents")
 	putCmd.Flags().StringVar(
-		&putOpts.keyID, "key-id", "alias/parameter_store_key", "The ID of the KMS key to encrypt SecureStrings",
+		&opts.keyID, "key-id", "alias/parameter_store_key", "The ID of the KMS key to encrypt SecureStrings",
 	)
 	putCmd.Flags().StringVar(
-		&putOpts.policies, "policies", "", "One or more policies to apply to a parameter in JSON array format",
+		&opts.policies, "policies", "", "One or more policies to apply to a parameter in JSON array format",
 	)
-	putCmd.Flags().BoolVar(&putOpts.secure, "secure", false, "Store the value as a SecureString")
+	putCmd.Flags().BoolVar(&opts.secure, "secure", false, "Store the value as a SecureString")
 	putCmd.Flags().StringVar(
-		&putOpts.tier, "tier", "", "The parameter tier to use: Standard, Advanced, or Intelligent-Tiering",
+		&opts.tier, "tier", "", "The parameter tier to use: Standard, Advanced, or Intelligent-Tiering",
 	)
-	putCmd.Flags().BoolVarP(&putOpts.verbose, "verbose", "v", false, "Show the value set for the parameter")
+	putCmd.Flags().BoolVarP(&opts.verbose, "verbose", "v", false, "Show the value set for the parameter")
 
 	// Enable file completion for the file flag.
 	err := putCmd.RegisterFlagCompletionFunc("file", cobra.FixedCompletions(nil, cobra.ShellCompDirectiveDefault))
 	if err != nil {
 		panic(err)
 	}
+
+	return putCmd
 }
 
 // putCompletionHelp provides shell completion help for the put command.
-func putCompletionHelp(args []string) ([]string, cobra.ShellCompDirective) {
+func putCompletionHelp(opts *putOptions, args []string) ([]string, cobra.ShellCompDirective) {
 	var completionHelp []cobra.Completion
 
 	switch {
@@ -109,7 +110,7 @@ func putCompletionHelp(args []string) ([]string, cobra.ShellCompDirective) {
 	case len(args) == 1:
 		completionHelp = cobra.AppendActiveHelp(completionHelp, "The path of the SSM parameter")
 	case len(args) == 2:
-		if putOpts.file != "" {
+		if opts.file != "" {
 			completionHelp = cobra.AppendActiveHelp(completionHelp, "No more arguments")
 		} else {
 			completionHelp = cobra.AppendActiveHelp(completionHelp, "The parameter value")
@@ -122,8 +123,8 @@ func putCompletionHelp(args []string) ([]string, cobra.ShellCompDirective) {
 }
 
 // validatePutOptions validates the command line options for the put command.
-func validatePutOptions() error {
-	switch putOpts.dataType {
+func validatePutOptions(opts *putOptions) error {
+	switch opts.dataType {
 	case "", "text", "aws:ec2:image", "aws:ssm:integration":
 		// Valid data types, continue validation.
 	default:
@@ -132,7 +133,7 @@ func validatePutOptions() error {
 
 	// TODO: Validate --keyID here by checking if it exists?
 
-	if putOpts.tier != "" && !slices.Contains(types.ParameterTier("").Values(), types.ParameterTier(putOpts.tier)) {
+	if opts.tier != "" && !slices.Contains(types.ParameterTier("").Values(), types.ParameterTier(opts.tier)) {
 		return newInvalidTierError()
 	}
 
@@ -143,25 +144,25 @@ func validatePutOptions() error {
 // args[0] is the name of the AWS Profile to use when accessing the SSM parameter store.
 // args[1] is the path of the SSM parameter to put.
 // args[2] is the value to put, but is only valid to use if --file is not used.
-func doPut(ctx context.Context, args []string) error {
-	ssmClient, err := getSSMClient(ctx, args[0])
+func doPut(ctx context.Context, out io.Writer, opts *putOptions, args []string) error {
+	ssmClient, err := getSSMClient(ctx, opts.root, args[0])
 	if err != nil {
 		return err
 	}
 
 	param := getSSMPath(args[0], args[1])
 
-	value, err := getPutValue(args)
+	value, err := getPutValue(opts, args)
 	if err != nil {
 		return err
 	}
 
-	ssmParam := createPutSSMParameter(param, value)
+	ssmParam := createPutSSMParameter(opts, param, value)
 
 	// Return if the parameter is already set to the same value and type.
 	unchanged, err := isPutValueUnchanged(ctx, ssmClient, param, ssmParam)
 	if err == nil && unchanged {
-		fmt.Println("Value unchanged.")
+		fmt.Fprintln(out, "Value unchanged.")
 
 		return nil
 	}
@@ -171,44 +172,44 @@ func doPut(ctx context.Context, args []string) error {
 		return fmt.Errorf("%w: %w", errPutSSMParameter, err)
 	}
 
-	if putOpts.verbose {
-		fmt.Printf("Setting %s = %s\n", param, value)
+	if opts.verbose {
+		fmt.Fprintf(out, "Setting %s = %s\n", param, value)
 	}
 
-	fmt.Printf("Parameter %s updated to version %d\n", param, version)
+	fmt.Fprintf(out, "Parameter %s updated to version %d\n", param, version)
 
 	return nil
 }
 
 // createPutSSMParameter creates an SSMParameter struct based on the provided values.
-func createPutSSMParameter(name, value string) aws.SSMParameter {
+func createPutSSMParameter(opts *putOptions, name, value string) aws.SSMParameter {
 	ssmParam := aws.SSMParameter{
 		Name:  name,
 		Value: value,
 	}
 
-	if putOpts.allowedPattern != "" {
-		ssmParam.AllowedPattern = putOpts.allowedPattern
+	if opts.allowedPattern != "" {
+		ssmParam.AllowedPattern = opts.allowedPattern
 	}
 
-	if putOpts.dataType != "" {
-		ssmParam.DataType = putOpts.dataType
+	if opts.dataType != "" {
+		ssmParam.DataType = opts.dataType
 	}
 
-	if putOpts.description != "" {
-		ssmParam.Description = putOpts.description
+	if opts.description != "" {
+		ssmParam.Description = opts.description
 	}
 
-	if putOpts.policies != "" {
-		ssmParam.Policies = putOpts.policies
+	if opts.policies != "" {
+		ssmParam.Policies = opts.policies
 	}
 
-	if putOpts.tier != "" {
-		ssmParam.Tier = types.ParameterTier(putOpts.tier)
+	if opts.tier != "" {
+		ssmParam.Tier = types.ParameterTier(opts.tier)
 	}
 
-	if putOpts.secure {
-		ssmParam.KeyID = putOpts.keyID
+	if opts.secure {
+		ssmParam.KeyID = opts.keyID
 		ssmParam.Type = "SecureString"
 	} else {
 		ssmParam.Type = "String"
@@ -218,13 +219,13 @@ func createPutSSMParameter(name, value string) aws.SSMParameter {
 }
 
 // getPutValue retrieves the value to put into the SSM parameter store.
-func getPutValue(args []string) (string, error) {
-	if putOpts.file != "" {
+func getPutValue(opts *putOptions, args []string) (string, error) {
+	if opts.file != "" {
 		if len(args) > 2 {
 			return "", errValueWithFile
 		}
 
-		bytes, err := os.ReadFile(putOpts.file)
+		bytes, err := os.ReadFile(opts.file)
 		if err != nil {
 			return "", fmt.Errorf("%w: %w", errReadFile, err)
 		}
