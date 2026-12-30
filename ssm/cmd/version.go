@@ -10,8 +10,8 @@ func newVersionCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "version",
 		Short: "Display the version of the tool",
-		Run: func(_ *cobra.Command, _ []string) {
-			util.DisplayVersion("ssm")
+		Run: func(cmd *cobra.Command, _ []string) {
+			util.DisplayVersion(cmd.OutOrStdout(), "ssm")
 		},
 		SilenceErrors: true,
 	}

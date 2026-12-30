@@ -311,47 +311,20 @@ func TestSSMDescribeParameter(t *testing.T) {
 			var param awsutil.SSMParameter
 
 			err := awsutil.SSMDescribeParameter(ctx, mockClient, tt.parameterName, &param)
-
-			if tt.expectedError {
-				if err == nil {
-					t.Fatal("expected error but got nil")
-				}
-
-				if tt.errorContains != "" && !errorContains(err.Error(), tt.errorContains) {
-					t.Fatalf("expected error to contain %q, got %q", tt.errorContains, err.Error())
-				}
-
+			if checkError(t, err, tt.expectedError, tt.errorContains) {
 				return
 			}
 
-			if err != nil {
-				t.Fatalf("unexpected error: %v", err)
+			expected := awsutil.SSMParameter{
+				AllowedPattern:   tt.expectedAllowedPattern,
+				Description:      tt.expectedDescription,
+				KeyID:            tt.expectedKeyID,
+				LastModifiedUser: tt.expectedLastModUser,
+				Policies:         tt.expectedPolicies,
+				Tier:             tt.expectedTier,
 			}
-
-			if param.AllowedPattern != tt.expectedAllowedPattern {
-				t.Errorf("expected allowedPattern %q, got %q",
-					tt.expectedAllowedPattern, param.AllowedPattern)
-			}
-
-			if param.Description != tt.expectedDescription {
-				t.Errorf("expected description %q, got %q", tt.expectedDescription, param.Description)
-			}
-
-			if param.KeyID != tt.expectedKeyID {
-				t.Errorf("expected keyID %q, got %q", tt.expectedKeyID, param.KeyID)
-			}
-
-			if param.LastModifiedUser != tt.expectedLastModUser {
-				t.Errorf("expected lastModifiedUser %q, got %q",
-					tt.expectedLastModUser, param.LastModifiedUser)
-			}
-
-			if param.Policies != tt.expectedPolicies {
-				t.Errorf("expected policies %q, got %q", tt.expectedPolicies, param.Policies)
-			}
-
-			if param.Tier != tt.expectedTier {
-				t.Errorf("expected tier %v, got %v", tt.expectedTier, param.Tier)
+			if param != expected {
+				t.Errorf("expected %+v, got %+v", expected, param)
 			}
 		})
 	}
@@ -367,6 +340,30 @@ func putRequiresDataTypeAndPolicies(
 	}
 
 	return &ssm.PutParameterOutput{Version: int64(1)}, nil
+}
+
+// checkError fails the test if err is not what the test case expects.
+// It returns true if an error was expected, in which case there is no result to check.
+func checkError(t *testing.T, err error, expectedError bool, contains string) bool {
+	t.Helper()
+
+	if expectedError {
+		if err == nil {
+			t.Fatal("expected error but got nil")
+		}
+
+		if contains != "" && !errorContains(err.Error(), contains) {
+			t.Fatalf("expected error to contain %q, got %q", contains, err.Error())
+		}
+
+		return true
+	}
+
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	return false
 }
 
 // errorContains checks if an error message contains a substring.
@@ -560,70 +557,14 @@ func TestSSMGet(t *testing.T) {
 			}
 
 			ctx := context.Background()
+
 			param, err := awsutil.SSMGet(ctx, mockClient, tt.parameterName, tt.describe)
-
-			if tt.expectedError {
-				if err == nil {
-					t.Fatal("expected error but got nil")
-				}
-
-				if tt.errorContains != "" && !errorContains(err.Error(), tt.errorContains) {
-					t.Fatalf("expected error to contain %q, got %q", tt.errorContains, err.Error())
-				}
-
+			if checkError(t, err, tt.expectedError, tt.errorContains) {
 				return
 			}
 
-			if err != nil {
-				t.Fatalf("unexpected error: %v", err)
-			}
-
-			// Compare individual fields.
-			if param.ARN != tt.expectedParam.ARN {
-				t.Errorf("expected ARN %q, got %q", tt.expectedParam.ARN, param.ARN)
-			}
-
-			if param.DataType != tt.expectedParam.DataType {
-				t.Errorf("expected DataType %q, got %q", tt.expectedParam.DataType, param.DataType)
-			}
-
-			if param.Description != tt.expectedParam.Description {
-				t.Errorf("expected Description %q, got %q",
-					tt.expectedParam.Description, param.Description)
-			}
-
-			if param.Error != tt.expectedParam.Error {
-				t.Errorf("expected Error %q, got %q", tt.expectedParam.Error, param.Error)
-			}
-
-			if !param.LastModifiedDate.Equal(tt.expectedParam.LastModifiedDate) {
-				t.Errorf("expected LastModifiedDate %v, got %v",
-					tt.expectedParam.LastModifiedDate, param.LastModifiedDate)
-			}
-
-			if param.LastModifiedUser != tt.expectedParam.LastModifiedUser {
-				t.Errorf("expected LastModifiedUser %q, got %q",
-					tt.expectedParam.LastModifiedUser, param.LastModifiedUser)
-			}
-
-			if param.Name != tt.expectedParam.Name {
-				t.Errorf("expected Name %q, got %q", tt.expectedParam.Name, param.Name)
-			}
-
-			if param.Tier != tt.expectedParam.Tier {
-				t.Errorf("expected Tier %v, got %v", tt.expectedParam.Tier, param.Tier)
-			}
-
-			if param.Type != tt.expectedParam.Type {
-				t.Errorf("expected Type %q, got %q", tt.expectedParam.Type, param.Type)
-			}
-
-			if param.Value != tt.expectedParam.Value {
-				t.Errorf("expected Value %q, got %q", tt.expectedParam.Value, param.Value)
-			}
-
-			if param.Version != tt.expectedParam.Version {
-				t.Errorf("expected Version %d, got %d", tt.expectedParam.Version, param.Version)
+			if param != tt.expectedParam {
+				t.Errorf("expected %+v, got %+v", tt.expectedParam, param)
 			}
 		})
 	}

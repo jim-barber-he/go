@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"reflect"
 	"slices"
 	"testing"
@@ -202,5 +203,24 @@ func TestFilterNodes(t *testing.T) {
 				t.Errorf("expected %v, got %v", tt.expected, names)
 			}
 		})
+	}
+}
+
+func TestPrintWarnings(t *testing.T) {
+	t.Parallel()
+
+	warnings := map[string][]string{
+		"node-b": {"Scheduling Disabled"},
+		"node-c": nil,
+		"node-a": {"MemoryPressure", "DiskPressure"},
+	}
+
+	var out bytes.Buffer
+
+	printWarnings(&out, warnings)
+
+	expected := "\nnode-a: MemoryPressure\nnode-a: DiskPressure\n\nnode-b: Scheduling Disabled\n"
+	if out.String() != expected {
+		t.Errorf("printWarnings() = %q, expected %q", out.String(), expected)
 	}
 }

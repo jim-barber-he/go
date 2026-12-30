@@ -1,11 +1,26 @@
 package util_test
 
 import (
+	"bytes"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jim-barber-he/go/util"
 )
+
+func TestDisplayVersion(t *testing.T) {
+	t.Parallel()
+
+	var out bytes.Buffer
+
+	util.DisplayVersion(&out, "myapp")
+
+	got := out.String()
+	if !strings.HasPrefix(got, "myapp version ") || strings.Count(got, "\n") != 1 || !strings.HasSuffix(got, "\n") {
+		t.Errorf("DisplayVersion() = %q, expected one line starting with %q", got, "myapp version ")
+	}
+}
 
 func TestFormatAge(t *testing.T) {
 	t.Parallel()

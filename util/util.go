@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"os/exec"
@@ -45,9 +46,9 @@ func (e SignalError) Error() string {
 	return e.Signal.String() + " signal received"
 }
 
-// DisplayVersion prints the version of the application to stdout.
-func DisplayVersion(app string) {
-	fmt.Printf("%s version %s\n", app, buildVersion())
+// DisplayVersion writes the version of the application to out.
+func DisplayVersion(out io.Writer, app string) {
+	fmt.Fprintf(out, "%s version %s\n", app, buildVersion())
 }
 
 // buildVersion returns the commit date and short git revision that the Go toolchain embedded in the binary,
@@ -287,6 +288,7 @@ func RunWithTimeout(ctx context.Context, timeout int, command string, args ...st
 		defer cancel()
 	}
 
+	//nolint:gosec // Running the caller's command is the purpose of this function.
 	process := exec.CommandContext(ctx, command, args...)
 	process.Stdout = os.Stdout
 	process.Stderr = os.Stderr
