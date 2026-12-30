@@ -141,7 +141,11 @@ func run(opts options) error {
 	}
 
 	ctx := context.Background()
-	clientset := k8s.Client(opts.kubeContext)
+
+	clientset, err := k8s.Client(opts.kubeContext)
+	if err != nil {
+		return err //nolint:wrapcheck // k8s errors already have context.
+	}
 
 	// Select the namespace to look at based on the command line options passed.
 	namespace, err := selectNamespace(ctx, clientset, opts)
@@ -376,5 +380,5 @@ func selectNamespace(ctx context.Context, clientset *kubernetes.Clientset, opts 
 		return opts.namespace, nil
 	}
 
-	return k8s.Namespace(opts.kubeContext), nil
+	return k8s.Namespace(opts.kubeContext) //nolint:wrapcheck // k8s errors already have context.
 }

@@ -72,7 +72,11 @@ func main() {
 	}
 
 	ctx := context.Background()
-	clientset := k8s.Client(*kubeContext)
+
+	clientset, err := k8s.Client(*kubeContext)
+	if err != nil {
+		log.Fatal(err)
+	}
 
 	nodes, err := k8s.ListNodes(ctx, clientset)
 	if err != nil {

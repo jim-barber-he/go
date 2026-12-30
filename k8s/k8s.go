@@ -29,40 +29,46 @@ type PodInfo struct {
 }
 
 var (
+	errClientConfig        = errors.New("failed to create Kubernetes client configuration")
+	errClientset           = errors.New("failed to create Kubernetes clientset")
 	errGettingNamespace    = errors.New("error getting namespace")
 	errGettingNode         = errors.New("error getting node")
 	errGettingNodes        = errors.New("error getting nodes")
 	errGettingPods         = errors.New("error getting pods")
 	errKubeContextNotFound = errors.New("context not found in kubeconfig")
+	errLoadKubeconfig      = errors.New("failed to load kubeconfig")
 )
 
 // buildConfigFromFlags creates a Kubernetes client configuration from the provided kubeconfig path and context.
 // Based on clientcmd.BuildConfigFromFlags from the kubernetes go-client but with the added `context` parameter to set
 // `CurrentContext`, and with the unneeded masterUrl parameter removed.
-func buildConfigFromFlags(kubeconfigPath, context string) *rest.Config {
+func buildConfigFromFlags(kubeconfigPath, context string) (*rest.Config, error) {
 	config, err := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(
 		&clientcmd.ClientConfigLoadingRules{ExplicitPath: kubeconfigPath},
 		&clientcmd.ConfigOverrides{
 			CurrentContext: context,
 		}).ClientConfig()
 	if err != nil {
-		panic(fmt.Errorf("failed to create Kubernetes client configuration: %w", err))
+		return nil, fmt.Errorf("%w: %w", errClientConfig, err)
 	}
 
-	return config
+	return config, nil
 }
 
 // Client returns a Kubernetes client.
-func Client(kubeContext string) *kubernetes.Clientset {
-	config := buildConfigFromFlags(KubeConfig(), kubeContext)
+func Client(kubeContext string) (*kubernetes.Clientset, error) {
+	config, err := buildConfigFromFlags(KubeConfig(), kubeContext)
+	if err != nil {
+		return nil, err
+	}
 
 	// Create the clientset.
 	clientset, err := kubernetes.NewForConfig(config)
 	if err != nil {
-		panic(fmt.Errorf("failed to create Kubernetes clientset: %w", err))
+		return nil, fmt.Errorf("%w: %w", errClientset, err)
 	}
 
-	return clientset
+	return clientset, nil
 }
 
 // GetNamespace returns a namespace.
@@ -156,15 +162,15 @@ func ListPods(
 // Namespace returns the namespace name that is selected (or "default" if it is not set) for a context in kubeconfig.
 // If the context that is passed in is an empty string, fall back to the selected context in kubeconfig.
 // If that's not set either, then just return the "default" namespace.
-func Namespace(kubeContext string) string {
+func Namespace(kubeContext string) (string, error) {
 	config, err := clientcmd.LoadFromFile(KubeConfig())
 	if err != nil {
-		panic(fmt.Errorf("failed to load kubeconfig: %w", err))
+		return "", fmt.Errorf("%w: %w", errLoadKubeconfig, err)
 	}
 
 	if kubeContext == "" {
 		if config.CurrentContext == "" {
-			return "default"
+			return "default", nil
 		}
 
 		kubeContext = config.CurrentContext
@@ -172,7 +178,7 @@ func Namespace(kubeContext string) string {
 
 	context, exists := config.Contexts[kubeContext]
 	if !exists {
-		panic(fmt.Errorf("%w: %s", errKubeContextNotFound, kubeContext))
+		return "", fmt.Errorf("%w: %s", errKubeContextNotFound, kubeContext)
 	}
 
 	ns := context.Namespace
@@ -180,7 +186,7 @@ func Namespace(kubeContext string) string {
 		ns = "default"
 	}
 
-	return ns
+	return ns, nil
 }
 
 // NodeAZ returns the letter of the AWS availability zone that a node is in, such as "a" for ap-southeast-2a.

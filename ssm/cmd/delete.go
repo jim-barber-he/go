@@ -70,7 +70,10 @@ func deleteCompletionHelp(args []string) ([]string, cobra.ShellCompDirective) {
 // args[0] is the name of the AWS Profile to use when accessing the SSM parameter store.
 // args[1] is the path of the SSM parameter to delete.
 func doDelete(ctx context.Context, args []string) error {
-	ssmClient := getSSMClient(ctx, args[0])
+	ssmClient, err := getSSMClient(ctx, args[0])
+	if err != nil {
+		return err
+	}
 
 	param := getSSMPath(args[0], args[1])
 

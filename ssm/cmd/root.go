@@ -125,11 +125,15 @@ func getDefaultRegion() string {
 }
 
 // getSSMClient returns an SSM client based on the provided environment name.
-func getSSMClient(ctx context.Context, environment string) *ssm.Client {
+func getSSMClient(ctx context.Context, environment string) (*ssm.Client, error) {
 	profile := getAWSProfile(environment)
-	cfg := aws.Login(ctx, &aws.LoginSessionDetails{Profile: profile, Region: rootOpts.region}, "ssm")
 
-	return aws.SSMClient(cfg)
+	cfg, err := aws.Login(ctx, &aws.LoginSessionDetails{Profile: profile, Region: rootOpts.region}, "ssm")
+	if err != nil {
+		return nil, err //nolint:wrapcheck // Login errors already have context.
+	}
+
+	return aws.SSMClient(cfg), nil
 }
 
 // getSSMPath takes an environment name and a path to a location in the SSM parameter store
