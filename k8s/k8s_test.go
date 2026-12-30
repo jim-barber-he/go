@@ -212,7 +212,7 @@ func TestListNodes(t *testing.T) {
 	}
 
 	// List the nodes.
-	nodes, err := k8s.ListNodes(client)
+	nodes, err := k8s.ListNodes(t.Context(), client)
 	if err != nil {
 		t.Fatalf("error listing nodes: %v", err)
 	}
@@ -245,7 +245,7 @@ func TestListPods(t *testing.T) {
 	}
 
 	// List the pods.
-	pods, err := k8s.ListPods(client, "default", "")
+	pods, err := k8s.ListPods(t.Context(), client, "default", "")
 	if err != nil {
 		t.Fatalf("error listing pods: %v", err)
 	}
@@ -257,6 +257,67 @@ func TestListPods(t *testing.T) {
 
 	if pods.Items[0].Name != TestPodName {
 		t.Fatalf("expected pod name to be 'test', got '%s'", pods.Items[0].Name)
+	}
+}
+
+func TestNodeLabels(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name                  string
+		labels                map[string]string
+		expectedAZ            string
+		expectedInstanceGroup string
+		expectedSpot          bool
+	}{
+		{
+			name: "kOps spot node",
+			labels: map[string]string{
+				"kops.k8s.io/instancegroup":           "nodes-spot",
+				"node-role.kubernetes.io/spot-worker": "true",
+				"topology.kubernetes.io/zone":         "ap-southeast-2a",
+			},
+			expectedAZ:            "a",
+			expectedInstanceGroup: "nodes-spot",
+			expectedSpot:          true,
+		},
+		{
+			name: "EKS on-demand node",
+			labels: map[string]string{
+				"eks.amazonaws.com/nodegroup": "workers",
+				"topology.kubernetes.io/zone": "ap-southeast-2b",
+			},
+			expectedAZ:            "b",
+			expectedInstanceGroup: "workers",
+			expectedSpot:          false,
+		},
+		{
+			name:                  "no labels",
+			labels:                nil,
+			expectedAZ:            "",
+			expectedInstanceGroup: "",
+			expectedSpot:          false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			node := &v1.Node{ObjectMeta: metav1.ObjectMeta{Labels: tt.labels}}
+
+			if got := k8s.NodeAZ(node); got != tt.expectedAZ {
+				t.Errorf("expected AZ %q, got %q", tt.expectedAZ, got)
+			}
+
+			if got := k8s.NodeInstanceGroup(node); got != tt.expectedInstanceGroup {
+				t.Errorf("expected instance group %q, got %q", tt.expectedInstanceGroup, got)
+			}
+
+			if got := k8s.NodeIsSpot(node); got != tt.expectedSpot {
+				t.Errorf("expected spot %v, got %v", tt.expectedSpot, got)
+			}
+		})
 	}
 }
 
@@ -281,6 +342,7 @@ func TestPodDetails(t *testing.T) {
 
 	// Get the pod details.
 	details := PodDetails(pod)
-	t.Fatalf("[%d] [%d] [%s] [%s]", details.ReadyContainers, details.TotalContainers, details.Status, detauls.Restarts)
+	t.Fatalf("[%d] [%d] [%s] [%s]",
+		details.ReadyContainers, details.TotalContainers, details.Status, detauls.Restarts)
 }
 */

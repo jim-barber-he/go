@@ -6,9 +6,9 @@ import (
 )
 
 var (
-	ErrGoRoutine  = errors.New("goroutine error")
 	ErrSSOTimeout = errors.New("SSO login attempt timed out")
 
+	errBrowserLogin       = errors.New("browser login failed")
 	errCacheFileRead      = errors.New("failed to read cache file")
 	errCacheFileWrite     = errors.New("failed to write cache file")
 	errCreateToken        = errors.New("failed to create token")
@@ -28,6 +28,15 @@ var (
 	errUnmarshalCacheFile = errors.New("failed to unmarshal cache file data")
 	errWriteCacheFile     = errors.New("failed to write cache file")
 )
+
+// newBrowserLoginError creates a new error for a browser login callback that has no authorization code.
+func newBrowserLoginError(oauthError string) error {
+	if oauthError == "" {
+		return fmt.Errorf("%w: no authorization code returned", errBrowserLogin)
+	}
+
+	return fmt.Errorf("%w: %s", errBrowserLogin, oauthError)
+}
 
 // NewCreateDirError creates a new error for directory creation failure.
 func NewCreateDirError(directory string) error {

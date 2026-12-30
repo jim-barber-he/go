@@ -11,6 +11,8 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"regexp"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"syscall"
@@ -31,12 +33,38 @@ const (
 	tabStopWidth = 8
 )
 
-// This variable is set at build time to the version of the application using it.
-var version = ""
-
-// DisplayVersion prints the version of the application to stderr.
+// DisplayVersion prints the version of the application to stdout.
 func DisplayVersion(app string) {
-	fmt.Printf("%s version %s\n", app, version)
+	fmt.Printf("%s version %s\n", app, buildVersion())
+}
+
+// buildVersion returns the commit date and short git revision that the Go toolchain embedded in the binary,
+// or the module version if they are not available.
+func buildVersion() string {
+	const shortRevisionLen = 12
+
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return "unknown"
+	}
+
+	var revision, vcsTime string
+
+	for _, setting := range info.Settings {
+		switch setting.Key {
+		case "vcs.revision":
+			revision = setting.Value
+		case "vcs.time":
+			vcsTime = setting.Value
+		}
+	}
+
+	commitTime, err := time.Parse(time.RFC3339, vcsTime)
+	if revision == "" || err != nil {
+		return info.Main.Version
+	}
+
+	return commitTime.Format("2006.01.02") + "-" + revision[:min(len(revision), shortRevisionLen)]
 }
 
 // FormatAge returns the age in a human readable format of the first 2 non-zero time units from weeks to seconds,
@@ -165,14 +193,14 @@ func LastSplitItem(str, splitChar string) string {
 func MarshalWithFields(v any, fields ...string) ([]byte, error) {
 	rawJSON, err := json.Marshal(v)
 	if err != nil {
-		return nil, fmt.Errorf("%w", err)
+		return nil, fmt.Errorf("%w: %w", errMarshalValue, err)
 	}
 
 	var m map[string]any
 
 	err = json.Unmarshal(rawJSON, &m)
 	if err != nil {
-		return nil, fmt.Errorf("%w", err)
+		return nil, fmt.Errorf("%w: %w", errUnmarshalFields, err)
 	}
 
 	// Create a new map with only the fields we want to keep.
@@ -185,7 +213,7 @@ func MarshalWithFields(v any, fields ...string) ([]byte, error) {
 
 	bytes, err = json.Marshal(filteredMap)
 	if err != nil {
-		return bytes, fmt.Errorf("%w", err)
+		return bytes, fmt.Errorf("%w: %w", errMarshalFiltered, err)
 	}
 
 	return bytes, nil
@@ -195,14 +223,14 @@ func MarshalWithFields(v any, fields ...string) ([]byte, error) {
 func MarshalWithoutFields(v any, omitFields ...string) ([]byte, error) {
 	rawJSON, err := json.Marshal(v)
 	if err != nil {
-		return nil, fmt.Errorf("%w", err)
+		return nil, fmt.Errorf("%w: %w", errMarshalValue, err)
 	}
 
 	var m map[string]any
 
 	err = json.Unmarshal(rawJSON, &m)
 	if err != nil {
-		return nil, fmt.Errorf("%w", err)
+		return nil, fmt.Errorf("%w: %w", errUnmarshalFields, err)
 	}
 
 	// Remove the fields we want to omit.
@@ -214,18 +242,51 @@ func MarshalWithoutFields(v any, omitFields ...string) ([]byte, error) {
 
 	bytes, err = json.Marshal(m)
 	if err != nil {
-		return bytes, fmt.Errorf("%w", err)
+		return bytes, fmt.Errorf("%w: %w", errMarshalFiltered, err)
 	}
 
 	return bytes, nil
 }
 
+// RegexValue is a command line flag value that holds a compiled regex.
+// It implements the pflag.Value interface.
+type RegexValue struct {
+	re *regexp.Regexp
+}
+
+// Regexp returns the compiled regex, or nil if the flag was not set.
+func (r *RegexValue) Regexp() *regexp.Regexp {
+	return r.re
+}
+
+// Set compiles s as a regex, returning an error if it is not valid.
+func (r *RegexValue) Set(s string) error {
+	re, err := regexp.Compile(s)
+	if err != nil {
+		return err //nolint:wrapcheck // pflag adds the flag name and value.
+	}
+
+	r.re = re
+
+	return nil
+}
+
+// String returns the regex as it was given, or an empty string if the flag was not set.
+func (r *RegexValue) String() string {
+	if r.re == nil {
+		return ""
+	}
+
+	return r.re.String()
+}
+
+// Type returns the name of the flag's value type, as shown in the help text.
+func (r *RegexValue) Type() string { return "regex" }
+
 // RunWithTimeout executes a command with a timeout.
 // If the timeout is set to 0 then there is no timeout.
 // Returns an integer suitable for use as an exit code, and an error.
-func RunWithTimeout(timeout int, command string, args ...string) (int, error) {
-	ctx := context.Background()
-
+func RunWithTimeout(ctx context.Context, timeout int, command string, args ...string) (int, error) {
 	if timeout > 0 {
 		var cancel context.CancelFunc
 

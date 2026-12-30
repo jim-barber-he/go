@@ -34,7 +34,9 @@ var (
 			return doDelete(cmd.Context(), args)
 		},
 		SilenceErrors: true,
-		ValidArgsFunction: func(_ *cobra.Command, args []string, _ string) ([]string, cobra.ShellCompDirective) {
+		ValidArgsFunction: func(
+			_ *cobra.Command, args []string, _ string,
+		) ([]string, cobra.ShellCompDirective) {
 			return deleteCompletionHelp(args)
 		},
 	}
@@ -76,10 +78,5 @@ func doDelete(ctx context.Context, args []string) error {
 		fmt.Printf("Deleting parameter: %s\n", param)
 	}
 
-	err := aws.SSMDelete(ctx, ssmClient, param)
-	if err != nil {
-		return fmt.Errorf("%w", err)
-	}
-
-	return nil
+	return aws.SSMDelete(ctx, ssmClient, param) //nolint:wrapcheck // Error already names the parameter.
 }

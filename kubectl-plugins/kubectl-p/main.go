@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"regexp"
 	"runtime"
 	"runtime/pprof"
 	"slices"
@@ -42,18 +41,6 @@ func (f *filePath) Set(s string) error {
 func (f *filePath) String() string { return string(*f) }
 func (f *filePath) Type() string   { return "filename" }
 
-// regexValue is a custom flag type for regex strings.
-type regexValue string
-
-// Implement the pflag.Value interface for regexValue.
-func (r *regexValue) Set(s string) error {
-	*r = regexValue(s)
-
-	return nil
-}
-func (r *regexValue) String() string { return string(*r) }
-func (r *regexValue) Type() string   { return "regex" }
-
 // tableRow represents a row in the output table.
 type tableRow struct {
 	Namespace string `title:"NAMESPACE,omitempty"`
@@ -71,19 +58,19 @@ type tableRow struct {
 // Commandline options.
 type options struct {
 	allNamespaces bool
-	instanceGroup regexValue
-	ip            regexValue
+	instanceGroup util.RegexValue
+	ip            util.RegexValue
 	kubeContext   string
 	labelSelector string
-	name          regexValue
+	name          util.RegexValue
 	namespace     string
-	node          regexValue
+	node          util.RegexValue
 	noHeaders     bool
-	notName       regexValue
-	notStatus     regexValue
+	notName       util.RegexValue
+	notStatus     util.RegexValue
 	profileCPU    filePath
 	profileMemory filePath
-	status        regexValue
+	status        util.RegexValue
 	version       bool
 }
 
@@ -153,16 +140,17 @@ func run(opts options) error {
 		defer pprof.StopCPUProfile()
 	}
 
+	ctx := context.Background()
 	clientset := k8s.Client(opts.kubeContext)
 
 	// Select the namespace to look at based on the command line options passed.
-	namespace, err := selectNamespace(clientset, opts)
+	namespace, err := selectNamespace(ctx, clientset, opts)
 	if err != nil {
 		return err
 	}
 
 	// Fetch the list of nodes and pods in parallel.
-	nodes, pods, err := fetchNodesAndPods(clientset, namespace, opts.labelSelector)
+	nodes, pods, err := fetchNodesAndPods(ctx, clientset, namespace, opts.labelSelector)
 	if err != nil {
 		return err
 	}
@@ -171,34 +159,26 @@ func run(opts options) error {
 	podItems := pods.Items
 
 	// If the --instance-group option was passed, then filter out the pods that aren't on nodes matching regex.
-	if opts.instanceGroup != "" {
-		re := regexp.MustCompile(string(opts.instanceGroup))
+	if groupRegex := opts.instanceGroup.Regexp(); groupRegex != nil {
 		podItems = slices.DeleteFunc(podItems, func(pod v1.Pod) bool {
 			node, ok := nodes[pod.Spec.NodeName]
 			if !ok {
 				return true
 			}
 
-			return !re.MatchString(
-				cmp.Or(
-					node.Labels["kops.k8s.io/instancegroup"],
-					node.Labels["eks.amazonaws.com/nodegroup"],
-				),
-			)
+			return !groupRegex.MatchString(k8s.NodeInstanceGroup(node))
 		})
 	}
 
 	// If the --ip option was passed, then filter out the pod IPs that don't match.
-	if opts.ip != "" {
-		re := regexp.MustCompile(string(opts.ip))
+	if re := opts.ip.Regexp(); re != nil {
 		podItems = slices.DeleteFunc(podItems, func(pod v1.Pod) bool {
 			return !re.MatchString(pod.Status.PodIP)
 		})
 	}
 
 	// If the --name option was passed, then filter out the pod names that don't match.
-	if opts.name != "" {
-		re := regexp.MustCompile(string(opts.name))
+	if re := opts.name.Regexp(); re != nil {
 		podItems = slices.DeleteFunc(podItems, func(pod v1.Pod) bool {
 			return !re.MatchString(pod.Name)
 		})
@@ -206,32 +186,28 @@ func run(opts options) error {
 
 	// If the --node option was passed, then filter out the pods that aren't on nodes whos names don't match the
 	// regex.
-	if opts.node != "" {
-		re := regexp.MustCompile(string(opts.node))
+	if re := opts.node.Regexp(); re != nil {
 		podItems = slices.DeleteFunc(podItems, func(pod v1.Pod) bool {
 			return !re.MatchString(pod.Spec.NodeName)
 		})
 	}
 
 	// If the --not-name option was passed, then filter out the pod names that match.
-	if opts.notName != "" {
-		re := regexp.MustCompile(string(opts.notName))
+	if re := opts.notName.Regexp(); re != nil {
 		podItems = slices.DeleteFunc(podItems, func(pod v1.Pod) bool {
 			return re.MatchString(pod.Name)
 		})
 	}
 
 	// If the --not-status option was passed, then filter out the pods that match.
-	if opts.notStatus != "" {
-		re := regexp.MustCompile(string(opts.notStatus))
+	if re := opts.notStatus.Regexp(); re != nil {
 		podItems = slices.DeleteFunc(podItems, func(pod v1.Pod) bool {
 			return re.MatchString(k8s.PodDetails(&pod).Status)
 		})
 	}
 
 	// If the --status option was passed, then filter out the pods that don't match.
-	if opts.status != "" {
-		re := regexp.MustCompile(string(opts.status))
+	if re := opts.status.Regexp(); re != nil {
 		podItems = slices.DeleteFunc(podItems, func(pod v1.Pod) bool {
 			return !re.MatchString(k8s.PodDetails(&pod).Status)
 		})
@@ -322,8 +298,13 @@ func createTableRow(pod *v1.Pod, nodes map[string]*v1.Node, allNamespaces bool) 
 	if node != "" {
 		row.Node = node
 		if nodeInfo, ok := nodes[node]; ok {
-			row.Spot = spotStatus(nodeInfo)
-			row.AZ = util.LastSplitItem(nodes[node].Labels["topology.kubernetes.io/zone"], "")
+			if k8s.NodeIsSpot(nodeInfo) {
+				row.Spot = tick
+			} else {
+				row.Spot = "x"
+			}
+
+			row.AZ = k8s.NodeAZ(nodeInfo)
 		} else {
 			row.Node += " (gone)"
 		}
@@ -334,14 +315,14 @@ func createTableRow(pod *v1.Pod, nodes map[string]*v1.Node, allNamespaces bool) 
 
 // fetchNodesAndPods fetches the list of nodes and pods in parallel.
 func fetchNodesAndPods(
-	clientset *kubernetes.Clientset, namespace string, labelSelector string,
+	ctx context.Context, clientset *kubernetes.Clientset, namespace string, labelSelector string,
 ) (map[string]*v1.Node, *v1.PodList, error) {
 	grp := new(errgroup.Group)
 
 	nodes := make(map[string]*v1.Node)
 
 	grp.Go(func() error {
-		nodeList, err := k8s.ListNodes(clientset)
+		nodeList, err := k8s.ListNodes(ctx, clientset)
 		if err != nil {
 			return fmt.Errorf("failed to list nodes: %w", err)
 		}
@@ -356,7 +337,7 @@ func fetchNodesAndPods(
 	pods := &v1.PodList{}
 
 	grp.Go(func() error {
-		listPods, err := k8s.ListPods(clientset, namespace, labelSelector)
+		listPods, err := k8s.ListPods(ctx, clientset, namespace, labelSelector)
 		if err != nil {
 			return fmt.Errorf("failed to list pods: %w", err)
 		}
@@ -380,14 +361,14 @@ func fetchNodesAndPods(
 
 // selectNamespace returns the namespace to use based on the command line options.
 // An empty string means all namespaces.
-func selectNamespace(clientset *kubernetes.Clientset, opts options) (string, error) {
+func selectNamespace(ctx context.Context, clientset *kubernetes.Clientset, opts options) (string, error) {
 	if opts.allNamespaces {
 		return "", nil
 	}
 
 	if opts.namespace != "" {
 		// Verify that the supplied namespace is valid.
-		_, err := k8s.GetNamespace(context.Background(), clientset, opts.namespace)
+		_, err := k8s.GetNamespace(ctx, clientset, opts.namespace)
 		if err != nil {
 			return "", fmt.Errorf("invalid namespace: %w", err)
 		}
@@ -396,13 +377,4 @@ func selectNamespace(clientset *kubernetes.Clientset, opts options) (string, err
 	}
 
 	return k8s.Namespace(opts.kubeContext), nil
-}
-
-// spotStatus returns a tick if the node is a spot instance, otherwise an x.
-func spotStatus(node *v1.Node) string {
-	if node.Labels["node-role.kubernetes.io/spot-worker"] != "" {
-		return tick
-	}
-
-	return "x"
 }

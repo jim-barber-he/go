@@ -29,6 +29,9 @@ const (
 	testParamValue         string = "test-value"
 )
 
+const secureParamPolicy = `{"Version":"2012-10-17",` +
+	`"Statement":[{"Effect":"Allow","Principal":"*","Action":"ssm:GetParameter"}]}`
+
 // mockSSMClient is a mock implementation of the SSM client for testing.
 type mockSSMClient struct {
 	deleteParameterFunc func(
@@ -112,14 +115,18 @@ func TestSSMDelete(t *testing.T) {
 	tests := []struct {
 		name          string
 		parameterName string
-		mockFunc      func(ctx context.Context, params *ssm.DeleteParameterInput) (*ssm.DeleteParameterOutput, error)
+		mockFunc      func(
+			ctx context.Context, params *ssm.DeleteParameterInput,
+		) (*ssm.DeleteParameterOutput, error)
 		expectedError bool
 		errorContains string
 	}{
 		{
 			name:          "successful deletion",
 			parameterName: testParam,
-			mockFunc: func(_ context.Context, _ *ssm.DeleteParameterInput) (*ssm.DeleteParameterOutput, error) {
+			mockFunc: func(
+				_ context.Context, _ *ssm.DeleteParameterInput,
+			) (*ssm.DeleteParameterOutput, error) {
 				return &ssm.DeleteParameterOutput{}, nil
 			},
 			expectedError: false,
@@ -127,7 +134,9 @@ func TestSSMDelete(t *testing.T) {
 		{
 			name:          errParamNotFound,
 			parameterName: nonExistentParm,
-			mockFunc: func(_ context.Context, _ *ssm.DeleteParameterInput) (*ssm.DeleteParameterOutput, error) {
+			mockFunc: func(
+				_ context.Context, _ *ssm.DeleteParameterInput,
+			) (*ssm.DeleteParameterOutput, error) {
 				return nil, &types.ParameterNotFound{Message: aws.String(errParamNotFound)}
 			},
 			expectedError: true,
@@ -136,7 +145,9 @@ func TestSSMDelete(t *testing.T) {
 		{
 			name:          "access denied",
 			parameterName: "/restricted/parameter",
-			mockFunc: func(_ context.Context, _ *ssm.DeleteParameterInput) (*ssm.DeleteParameterOutput, error) {
+			mockFunc: func(
+				_ context.Context, _ *ssm.DeleteParameterInput,
+			) (*ssm.DeleteParameterOutput, error) {
 				return nil, errAccessDenied
 			},
 			expectedError: true,
@@ -229,7 +240,7 @@ func TestSSMDescribeParameter(t *testing.T) {
 							Tier:             types.ParameterTierStandard,
 							Policies: []types.ParameterInlinePolicy{
 								{
-									PolicyText: aws.String(`{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":"*","Action":"ssm:GetParameter"}]}`),
+									PolicyText: aws.String(secureParamPolicy),
 								},
 							},
 						},
@@ -240,7 +251,7 @@ func TestSSMDescribeParameter(t *testing.T) {
 			expectedDescription:    secureParamDescription,
 			expectedKeyID:          secureParamKeyID,
 			expectedLastModUser:    paramUser,
-			expectedPolicies:       `[{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":"*","Action":"ssm:GetParameter"}]}]`,
+			expectedPolicies:       "[" + secureParamPolicy + "]",
 			expectedTier:           types.ParameterTierStandard,
 			expectedError:          false,
 		},
@@ -365,10 +376,12 @@ func TestSSMGet(t *testing.T) {
 	testTime := time.Date(2023, 1, 1, 12, 0, 0, 0, time.UTC)
 
 	tests := []struct {
-		name               string
-		parameterName      string
-		describe           bool
-		getParameterFunc   func(ctx context.Context, params *ssm.GetParameterInput) (*ssm.GetParameterOutput, error)
+		name             string
+		parameterName    string
+		describe         bool
+		getParameterFunc func(
+			ctx context.Context, params *ssm.GetParameterInput,
+		) (*ssm.GetParameterOutput, error)
 		describeParamsFunc func(
 			ctx context.Context, params *ssm.DescribeParametersInput,
 		) (*ssm.DescribeParametersOutput, error)
@@ -502,7 +515,7 @@ func TestSSMGet(t *testing.T) {
 						LastModifiedDate: aws.Time(testTime),
 						Name:             aws.String(secureParam),
 						Type:             types.ParameterTypeSecureString,
-						Value:            aws.String(""), // value cleared on decryption failure.
+						Value:            aws.String(""), // Cleared on decryption failure.
 						Version:          int64(1),
 					},
 				}, nil
@@ -571,7 +584,8 @@ func TestSSMGet(t *testing.T) {
 			}
 
 			if param.Description != tt.expectedParam.Description {
-				t.Errorf("expected Description %q, got %q", tt.expectedParam.Description, param.Description)
+				t.Errorf("expected Description %q, got %q",
+					tt.expectedParam.Description, param.Description)
 			}
 
 			if param.Error != tt.expectedParam.Error {
@@ -579,11 +593,13 @@ func TestSSMGet(t *testing.T) {
 			}
 
 			if !param.LastModifiedDate.Equal(tt.expectedParam.LastModifiedDate) {
-				t.Errorf("expected LastModifiedDate %v, got %v", tt.expectedParam.LastModifiedDate, param.LastModifiedDate)
+				t.Errorf("expected LastModifiedDate %v, got %v",
+					tt.expectedParam.LastModifiedDate, param.LastModifiedDate)
 			}
 
 			if param.LastModifiedUser != tt.expectedParam.LastModifiedUser {
-				t.Errorf("expected LastModifiedUser %q, got %q", tt.expectedParam.LastModifiedUser, param.LastModifiedUser)
+				t.Errorf("expected LastModifiedUser %q, got %q",
+					tt.expectedParam.LastModifiedUser, param.LastModifiedUser)
 			}
 
 			if param.Name != tt.expectedParam.Name {
@@ -613,9 +629,11 @@ func TestSSMPut(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name            string
-		parameter       *awsutil.SSMParameter
-		mockFunc        func(ctx context.Context, params *ssm.PutParameterInput) (*ssm.PutParameterOutput, error)
+		name      string
+		parameter *awsutil.SSMParameter
+		mockFunc  func(
+			ctx context.Context, params *ssm.PutParameterInput,
+		) (*ssm.PutParameterOutput, error)
 		expectedVersion int64
 		expectedError   bool
 		errorContains   string
@@ -644,7 +662,9 @@ func TestSSMPut(t *testing.T) {
 				KeyID:       secureParamKeyID,
 				Description: secureParamDescription,
 			},
-			mockFunc: func(_ context.Context, params *ssm.PutParameterInput) (*ssm.PutParameterOutput, error) {
+			mockFunc: func(
+				_ context.Context, params *ssm.PutParameterInput,
+			) (*ssm.PutParameterOutput, error) {
 				// Verify that KeyId is set for SecureString.
 				if aws.ToString(params.KeyId) != secureParamKeyID {
 					return nil, errKeyIDNotSet
@@ -674,10 +694,11 @@ func TestSSMPut(t *testing.T) {
 			parameter: &awsutil.SSMParameter{
 				DataType: "aws:ec2:image",
 				Name:     "/test/policy-parameter",
-				Policies: `[{"Type":"Expiration","Version":"1.0","Attributes":{"Timestamp":"2027-01-01T00:00:00Z"}}]`,
-				Tier:     types.ParameterTierAdvanced,
-				Type:     testParamType,
-				Value:    "ami-12345678",
+				Policies: `[{"Type":"Expiration","Version":"1.0",` +
+					`"Attributes":{"Timestamp":"2027-01-01T00:00:00Z"}}]`,
+				Tier:  types.ParameterTierAdvanced,
+				Type:  testParamType,
+				Value: "ami-12345678",
 			},
 			mockFunc:        putRequiresDataTypeAndPolicies,
 			expectedVersion: 1,

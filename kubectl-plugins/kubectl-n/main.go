@@ -8,9 +8,10 @@ package main
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"log"
-	"regexp"
+	"maps"
 	"slices"
 	"strings"
 
@@ -22,18 +23,6 @@ import (
 )
 
 const tick = "\u2713"
-
-// regexValue is a custom flag type for regex strings.
-type regexValue string
-
-// Implement the pflag.Value interface for regexValue.
-func (r *regexValue) Set(s string) error {
-	*r = regexValue(s)
-
-	return nil
-}
-func (r *regexValue) String() string { return string(*r) }
-func (r *regexValue) Type() string   { return "regex" }
 
 // tableRow represents a row in the output table.
 type tableRow struct {
@@ -55,11 +44,11 @@ type tableRow struct {
 
 func main() {
 	var (
-		arch          regexValue
-		instanceGroup regexValue
-		instanceType  regexValue
-		ip            regexValue
-		name          regexValue
+		arch          util.RegexValue
+		instanceGroup util.RegexValue
+		instanceType  util.RegexValue
+		ip            util.RegexValue
+		name          util.RegexValue
 	)
 
 	flag.Var(&arch, "arch", "Filter nodes by architecture regex")
@@ -82,9 +71,10 @@ func main() {
 		return
 	}
 
+	ctx := context.Background()
 	clientset := k8s.Client(*kubeContext)
 
-	nodes, err := k8s.ListNodes(clientset)
+	nodes, err := k8s.ListNodes(ctx, clientset)
 	if err != nil {
 		log.Fatalf("Error listing nodes: %v", err)
 	}
@@ -92,41 +82,31 @@ func main() {
 	// Remove pods that don't match the various filtering options.
 	nodeItems := nodes.Items
 
-	if arch != "" {
-		re := regexp.MustCompile(string(arch))
+	if re := arch.Regexp(); re != nil {
 		nodeItems = slices.DeleteFunc(nodeItems, func(node v1.Node) bool {
 			return !re.MatchString(node.Status.NodeInfo.Architecture)
 		})
 	}
 
-	if instanceGroup != "" {
-		re := regexp.MustCompile(string(instanceGroup))
+	if re := instanceGroup.Regexp(); re != nil {
 		nodeItems = slices.DeleteFunc(nodeItems, func(node v1.Node) bool {
-			return !re.MatchString(
-				cmp.Or(
-					node.Labels["kops.k8s.io/instancegroup"],
-					node.Labels["eks.amazonaws.com/nodegroup"],
-				),
-			)
+			return !re.MatchString(k8s.NodeInstanceGroup(&node))
 		})
 	}
 
-	if instanceType != "" {
-		re := regexp.MustCompile(string(instanceType))
+	if re := instanceType.Regexp(); re != nil {
 		nodeItems = slices.DeleteFunc(nodeItems, func(node v1.Node) bool {
 			return !re.MatchString(node.Labels["node.kubernetes.io/instance-type"])
 		})
 	}
 
-	if ip != "" {
-		re := regexp.MustCompile(string(ip))
+	if re := ip.Regexp(); re != nil {
 		nodeItems = slices.DeleteFunc(nodeItems, func(node v1.Node) bool {
 			return !re.MatchString(node.Annotations["alpha.kubernetes.io/provided-node-ip"])
 		})
 	}
 
-	if name != "" {
-		re := regexp.MustCompile(string(name))
+	if re := name.Regexp(); re != nil {
 		nodeItems = slices.DeleteFunc(nodeItems, func(node v1.Node) bool {
 			return !re.MatchString(node.Name)
 		})
@@ -208,13 +188,13 @@ func createTableRow(node *v1.Node, wide bool) tableRow {
 
 	row.Type = node.Labels["node.kubernetes.io/instance-type"]
 
-	if node.Labels["node-role.kubernetes.io/spot-worker"] != "" {
+	if k8s.NodeIsSpot(node) {
 		row.Spot = tick
 	} else {
 		row.Spot = "x"
 	}
 
-	row.AZ = util.LastSplitItem(node.Labels["topology.kubernetes.io/zone"], "")
+	row.AZ = k8s.NodeAZ(node)
 
 	// The external AWS controller manager sets the node names to the Instance ID,
 	// while the old AWS code in k8s sets it to the DNS name that contains the IP address.
@@ -225,11 +205,7 @@ func createTableRow(node *v1.Node, wide bool) tableRow {
 		row.IP = node.Annotations["alpha.kubernetes.io/provided-node-ip"]
 	}
 
-	// Handle getting a node group for both EKS and kOps.
-	row.InstanceGroup = cmp.Or(
-		node.Labels["kops.k8s.io/instancegroup"],
-		node.Labels["eks.amazonaws.com/nodegroup"],
-	)
+	row.InstanceGroup = k8s.NodeInstanceGroup(node)
 
 	return row
 }
@@ -297,7 +273,8 @@ func getNodeStatus(conditions []v1.NodeCondition) (string, []string) {
 
 // printWarnings displays any warning messages that were collected for the nodes.
 func printWarnings(warnings map[string][]string) {
-	for nodeName, messages := range warnings {
+	for _, nodeName := range slices.Sorted(maps.Keys(warnings)) {
+		messages := warnings[nodeName]
 		if len(messages) > 0 {
 			fmt.Println()
 

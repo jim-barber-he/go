@@ -1,7 +1,7 @@
 ARCH=$(shell uname -s | tr '[A-Z]' '[a-z]')
 BINARY_NAME=golock
 
-.PHONY: all build clean install lint run vet
+.PHONY: all build clean install lint lintall run test vet
 
 all: vet lint build install
 
@@ -20,10 +20,13 @@ lint:
 	golangci-lint run
 
 lintall:
-	golangci-lint run --default all --disable depguard,exhaustruct,gomodguard,wsl || true
+	golangci-lint run --default all --disable depguard,exhaustruct,exhaustruct_v5,gomodguard,wsl || true
 
 run: build
 	./${BINARY_NAME}-${ARCH}
+
+test:
+	go test
 
 vet:
 	go vet

@@ -30,6 +30,9 @@ import (
 	"github.com/pkg/browser"
 )
 
+// How long to wait for the browser login in the PKCE flow.
+const pkceLoginTimeout = 2 * time.Minute
+
 // How often and for how long to poll for the token in the Device Authorization flow.
 const (
 	ssoTokenSlowDownIncrement = 5 * time.Second
@@ -129,7 +132,7 @@ func Login(ctx context.Context, details *LoginSessionDetails, clientName string)
 			if time.Now().UTC().After(cache.ExpiresAt) {
 				// Expired, try refresh.
 				if cache.RefreshToken != "" {
-					refreshed, err := refreshSSOToken(ctx, cache, ssooidc.NewFromConfig(cfg))
+					refreshed, err := refreshSSOToken(ctx, cache, newSSOOIDCClient(cfg, sharedConfig))
 					if err == nil {
 						_ = WriteCacheFile(cachePath, refreshed)
 
@@ -202,10 +205,6 @@ func refreshSSOToken(
 // Once the user has performed the AWS SSO login, the details of the session are written to the same on-disk cache
 // that the AWS CLI would write to. The AWS SDK uses this file automatically.
 func ssoLogin(ctx context.Context, cfg aws.Config, sharedConfig config.SharedConfig, clientName string) error {
-	// Possibly these could be of use later?
-	// ssoAccountId = sharedConfig.SSOAccountID
-	// ssoRegion = sharedConfig.SSOSession.SSORegion
-
 	// Try PKCE flow, and fall back to the device authorization flow if it fails.
 	cacheData, err := ssoLoginWithPKCE(ctx, cfg, sharedConfig, clientName)
 	if err != nil {
@@ -230,16 +229,26 @@ func ssoLogin(ctx context.Context, cfg aws.Config, sharedConfig config.SharedCon
 	return nil
 }
 
+// newSSOOIDCClient returns an SSO OIDC client for the region of the SSO session, which can differ from the profile's.
+func newSSOOIDCClient(cfg aws.Config, sharedConfig config.SharedConfig) *ssooidc.Client {
+	return ssooidc.NewFromConfig(cfg, func(o *ssooidc.Options) {
+		o.Region = sharedConfig.SSOSession.SSORegion
+	})
+}
+
 // ssoLoginWithPKCE attempts to perform an AWS SSO login using the PKCE (Proof Key for Code Exchange) flow.
 func ssoLoginWithPKCE(
 	ctx context.Context, cfg aws.Config, sharedConfig config.SharedConfig, clientName string,
 ) (*SsoCacheData, error) {
 	ssoStartURL := sharedConfig.SSOSession.SSOStartURL
-	ssooidcClient := ssooidc.NewFromConfig(cfg)
+	ssooidcClient := newSSOOIDCClient(cfg, sharedConfig)
 
 	expectedState := uuid.NewString()
 
-	redirectURI, codeChan := localCallbackServer(ctx, expectedState)
+	serverCtx, stopServer := context.WithCancel(ctx)
+	defer stopServer()
+
+	redirectURI, resultChan := localCallbackServer(serverCtx, expectedState)
 
 	registerClient, err := ssooidcClient.RegisterClient(ctx, &ssooidc.RegisterClientInput{
 		ClientName:   aws.String(clientName),
@@ -257,7 +266,7 @@ func ssoLoginWithPKCE(
 	codeChallenge := GenerateCodeChallenge(codeVerifier)
 
 	authURL := fmt.Sprintf(
-		"https://oidc.ap-southeast-2.amazonaws.com/authorize"+
+		"https://oidc.%s.amazonaws.com/authorize"+
 			"?response_type=code"+
 			"&client_id=%s"+
 			"&redirect_uri=%s"+
@@ -265,6 +274,7 @@ func ssoLoginWithPKCE(
 			"&code_challenge_method=S256"+
 			"&scopes=%s"+
 			"&code_challenge=%s",
+		sharedConfig.SSOSession.SSORegion,
 		url.QueryEscape(*registerClient.ClientId),
 		url.QueryEscape(redirectURI),
 		expectedState,
@@ -280,7 +290,20 @@ func ssoLoginWithPKCE(
 	}
 
 	// Read the authorization code from the local callback server.
-	code := <-codeChan
+	var code string
+
+	select {
+	case result := <-resultChan:
+		if result.err != nil {
+			return nil, result.err
+		}
+
+		code = result.code
+	case <-ctx.Done():
+		return nil, fmt.Errorf("%w: %w", errBrowserLogin, context.Cause(ctx))
+	case <-time.After(pkceLoginTimeout):
+		return nil, ErrSSOTimeout
+	}
 
 	// Create the OIDC token.
 	token, err := ssooidcClient.CreateToken(ctx, &ssooidc.CreateTokenInput{
@@ -302,7 +325,7 @@ func ssoLoginWithPKCE(
 
 	return &SsoCacheData{
 		StartURL:              ssoStartURL,
-		Region:                sharedConfig.Region,
+		Region:                sharedConfig.SSOSession.SSORegion,
 		AccessToken:           *token.AccessToken,
 		ExpiresAt:             time.Now().UTC().Add(time.Duration(token.ExpiresIn) * time.Second),
 		ClientID:              *registerClient.ClientId,
@@ -338,14 +361,21 @@ func GenerateCodeChallenge(verifier string) string {
 	return base64.RawURLEncoding.EncodeToString(hash[:])
 }
 
+// callbackResult is the authorization code, or the error, from the browser login's callback.
+type callbackResult struct {
+	code string
+	err  error
+}
+
 // localCallbackServer starts a local HTTP server to handle the callback from the AWS SSO login.
-// It listens on a random port and returns the redirect URI and a channel to receive the authorization code.
-func localCallbackServer(ctx context.Context, expectedState string) (string, <-chan string) {
+// It listens on a random port and returns the redirect URI and a channel to receive the callback's result.
+// The server is closed when ctx is done.
+func localCallbackServer(ctx context.Context, expectedState string) (string, <-chan callbackResult) {
 	const httpReadTimeout = 5 * time.Second
 
 	var lc net.ListenConfig
 
-	codeChan := make(chan string, 1)
+	resultChan := make(chan callbackResult, 1)
 
 	// Create a TCP listener on 127.0.0.1 on a random unused port.
 	listener, err := lc.Listen(ctx, "tcp", "127.0.0.1:0")
@@ -363,32 +393,16 @@ func localCallbackServer(ctx context.Context, expectedState string) (string, <-c
 	mux := http.NewServeMux()
 	server := &http.Server{Handler: mux, ReadHeaderTimeout: httpReadTimeout}
 
-	mux.HandleFunc("/oauth/callback", func(writer http.ResponseWriter, reader *http.Request) {
-		state := reader.URL.Query().Get("state")
-		if state != expectedState {
-			http.Error(writer, "State mismatch", http.StatusBadRequest)
-			log.Printf("State mismatch: expected %s, got %s", expectedState, state)
+	mux.HandleFunc("/oauth/callback", callbackHandler(expectedState, resultChan))
 
-			return
+	go func() {
+		<-ctx.Done()
+
+		err := server.Close()
+		if err != nil {
+			log.Printf("error closing local callback server: %v", err)
 		}
-
-		code := reader.URL.Query().Get("code")
-		if code != "" {
-			fmt.Fprintln(writer, "Login successful. You may now close this window.")
-
-			codeChan <- code
-		} else {
-			http.Error(writer, "No code found", http.StatusBadRequest)
-		}
-
-		// Close the server and log any error.
-		go func() {
-			err := server.Close()
-			if err != nil {
-				log.Printf("error closing local callback server: %v", err)
-			}
-		}()
-	})
+	}()
 
 	go func() {
 		err := server.Serve(listener)
@@ -399,7 +413,40 @@ func localCallbackServer(ctx context.Context, expectedState string) (string, <-c
 		}
 	}()
 
-	return redirectURI, codeChan
+	return redirectURI, resultChan
+}
+
+// callbackHandler handles the browser login's redirect back to the local callback server.
+// It sends the authorization code, or an error if there is none, on resultChan.
+func callbackHandler(expectedState string, resultChan chan<- callbackResult) http.HandlerFunc {
+	return func(writer http.ResponseWriter, reader *http.Request) {
+		state := reader.URL.Query().Get("state")
+		if state != expectedState {
+			http.Error(writer, "State mismatch", http.StatusBadRequest)
+			//nolint:gosec // %q escapes the value.
+			log.Printf("State mismatch: expected %q, got %q", expectedState, state)
+
+			return
+		}
+
+		var result callbackResult
+
+		code := reader.URL.Query().Get("code")
+		if code != "" {
+			fmt.Fprintln(writer, "Login successful. You may now close this window.")
+
+			result.code = code
+		} else {
+			http.Error(writer, "No code found", http.StatusBadRequest)
+
+			result.err = newBrowserLoginError(reader.URL.Query().Get("error"))
+		}
+
+		select {
+		case resultChan <- result:
+		default:
+		}
+	}
 }
 
 // ssoLoginWithDeviceAuthorization attempts to perform an AWS SSO login using the Device-Authorization flow.
@@ -407,7 +454,7 @@ func ssoLoginWithDeviceAuthorization(
 	ctx context.Context, cfg aws.Config, sharedConfig config.SharedConfig, clientName string,
 ) (*SsoCacheData, error) {
 	ssoStartURL := sharedConfig.SSOSession.SSOStartURL
-	ssooidcClient := ssooidc.NewFromConfig(cfg)
+	ssooidcClient := newSSOOIDCClient(cfg, sharedConfig)
 
 	registerClient, err := ssooidcClient.RegisterClient(ctx, &ssooidc.RegisterClientInput{
 		ClientName: aws.String(clientName),
@@ -451,7 +498,7 @@ func ssoLoginWithDeviceAuthorization(
 
 	return &SsoCacheData{
 		StartURL:              ssoStartURL,
-		Region:                sharedConfig.Region,
+		Region:                sharedConfig.SSOSession.SSORegion,
 		AccessToken:           *token.AccessToken,
 		ExpiresAt:             time.Unix(time.Now().Unix()+int64(token.ExpiresIn), 0).UTC(),
 		ClientID:              *registerClient.ClientId,

@@ -151,6 +151,34 @@ func TestLineVisualWidth(t *testing.T) {
 	}
 }
 
+func TestRegexValue(t *testing.T) {
+	t.Parallel()
+
+	var value util.RegexValue
+
+	if value.Regexp() != nil || value.String() != "" {
+		t.Fatal("expected an unset RegexValue to have no regex")
+	}
+
+	err := value.Set("[")
+	if err == nil {
+		t.Fatal("expected an error for an invalid regex")
+	}
+
+	err = value.Set("^node-[0-9]+$")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if value.String() != "^node-[0-9]+$" {
+		t.Errorf("expected String() %q, got %q", "^node-[0-9]+$", value.String())
+	}
+
+	if !value.Regexp().MatchString("node-12") || value.Regexp().MatchString("node-x") {
+		t.Error("compiled regex did not match as expected")
+	}
+}
+
 func TestWrapLine(t *testing.T) {
 	t.Parallel()
 
