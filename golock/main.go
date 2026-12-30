@@ -20,8 +20,10 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"os/signal"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/jim-barber-he/go/util"
@@ -166,8 +168,36 @@ func resetKey(ctx context.Context, rdb *redis.Client, redisKey string) int {
 	return 0
 }
 
+// notifySignals returns a context that is cancelled with a util.SignalError when golock receives SIGHUP, SIGINT or
+// SIGTERM, and a function to stop listening for them.
+func notifySignals() (context.Context, func()) {
+	ctx, cancel := context.WithCancelCause(context.Background())
+
+	sigChan := make(chan os.Signal, 1)
+	signal.Notify(sigChan, syscall.SIGHUP, syscall.SIGINT, syscall.SIGTERM)
+
+	go func() {
+		select {
+		case sig := <-sigChan:
+			sysSig, ok := sig.(syscall.Signal)
+			if !ok {
+				sysSig = syscall.SIGTERM
+			}
+
+			cancel(util.SignalError{Signal: sysSig})
+		case <-ctx.Done():
+		}
+	}()
+
+	return ctx, func() {
+		signal.Stop(sigChan)
+		cancel(nil)
+	}
+}
+
 func run() int {
-	ctx := context.Background()
+	ctx, stop := notifySignals()
+	defer stop()
 
 	// Make sure a command to run has been passed, unless resetting a lock named by CRONLOCK_KEY.
 	resettingNamedKey := util.GetEnv(envLockReset, defLockReset) == "yes" && os.Getenv(envLockKey) != ""
@@ -304,20 +334,26 @@ func run() int {
 		slog.Error(err.Error())
 	}
 
+	if ctx.Err() != nil {
+		slog.Warn(fmt.Sprintf("[%s] stopped: %v", command, context.Cause(ctx)))
+	}
+
 	// Command is complete. We can set the key to expire once the minimum grace period has passed.
+	// The context may have been cancelled by a signal, but the lock still needs updating.
+	cleanupCtx := context.WithoutCancel(ctx)
 
 	// Set the value of the key to the timestamp defined by the minimum grace period.
 	// This is for the benefit of other instances of golock trying to acquire a lock and being able to say when the
 	// current one is expiring.
 	slog.Debug(fmt.Sprintf("Lock %s set minimum grace period to: %d", redisKey, expireAtMin))
-	_, _ = rdb.SetArgs(ctx, redisKey, expireAtMin, redis.SetArgs{
+	_, _ = rdb.SetArgs(cleanupCtx, redisKey, expireAtMin, redis.SetArgs{
 		Get:     true,
 		KeepTTL: true,
 	}).Result()
 
 	// Set the key to expire after the minimum grace period has passed.
 	slog.Debug(fmt.Sprintf("Lock %s set to expire at: %d", redisKey, expireAtMin))
-	_ = rdb.ExpireAt(ctx, redisKey, time.Unix(expireAtMin, 0))
+	_ = rdb.ExpireAt(cleanupCtx, redisKey, time.Unix(expireAtMin, 0))
 
 	return exitCode
 }
