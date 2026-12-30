@@ -68,6 +68,9 @@ const (
 	envLockVerbose           = "CRONLOCK_VERBOSE"
 )
 
+// yes is the value of a yes/no environment variable that turns it on.
+const yes = "yes"
+
 // Exit codes.
 // An exit code less than 200 means a lock was acquired and is the exit code of the command that was run.
 const (
@@ -127,14 +130,14 @@ func getRedisOptions() *redis.Options {
 
 // redisConnect connects to a Redis server with the supplied options and returns a client.
 func redisConnect(ctx context.Context, connOpts *redis.Options) (*redis.Client, error) {
-	slog.Debug("Connecting to redis at " + connOpts.Addr)
+	slog.Debug("Connecting to Redis", "addr", connOpts.Addr)
 
 	rdb := redis.NewClient(connOpts)
 
 	response, err := rdb.Ping(ctx).Result()
 	switch {
 	case err != nil:
-		return nil, fmt.Errorf("could not connect to Redis: %w", err)
+		return nil, err //nolint:wrapcheck // The caller logs it as a connection failure.
 	case response != "PONG":
 		return nil, newRedisPingError(response)
 	}
@@ -146,12 +149,12 @@ func redisConnect(ctx context.Context, connOpts *redis.Options) (*redis.Client, 
 // Will return 0 if envLockReset is not "yes".
 func resetKey(ctx context.Context, rdb *redis.Client, redisKey string) int {
 	reset := util.GetEnv(envLockReset, defLockReset)
-	if reset == "yes" {
-		slog.Debug(fmt.Sprintf("Removing %s key", redisKey))
+	if reset == yes {
+		slog.Debug("Removing lock", "key", redisKey)
 
 		removed, err := rdb.Del(ctx, redisKey).Result()
 		if err != nil {
-			slog.Error(fmt.Sprintf("Failed to remove key %s: %v", redisKey, err))
+			slog.Error("Failed to remove lock", "key", redisKey, "error", err)
 
 			return exitFailure
 		}
@@ -160,7 +163,7 @@ func resetKey(ctx context.Context, rdb *redis.Client, redisKey string) int {
 			return exitSuccess
 		}
 
-		slog.Error("Unable to remove " + redisKey)
+		slog.Error("Unable to remove lock", "key", redisKey)
 
 		return exitFailure
 	}
@@ -195,12 +198,14 @@ func notifySignals() (context.Context, func()) {
 	}
 }
 
+// run takes the lock, runs the command while holding it, and then sets the lock to expire after the grace period.
+// It returns the exit code for golock.
 func run() int {
 	ctx, stop := notifySignals()
 	defer stop()
 
 	// Make sure a command to run has been passed, unless resetting a lock named by CRONLOCK_KEY.
-	resettingNamedKey := util.GetEnv(envLockReset, defLockReset) == "yes" && os.Getenv(envLockKey) != ""
+	resettingNamedKey := util.GetEnv(envLockReset, defLockReset) == yes && os.Getenv(envLockKey) != ""
 	if len(os.Args) < 2 && !resettingNamedKey {
 		slog.Error("usage: golock COMMAND [ARGS...]")
 
@@ -210,7 +215,7 @@ func run() int {
 	// Connect to Redis.
 	rdb, err := redisConnect(ctx, getRedisOptions())
 	if err != nil {
-		slog.Error(err.Error())
+		slog.Error("Failed to connect to Redis", "error", err)
 
 		return exitFailure
 	}
@@ -218,7 +223,7 @@ func run() int {
 	defer func() {
 		err := rdb.Close()
 		if err != nil {
-			slog.Error(err.Error())
+			slog.Error("Failed to close the Redis connection", "error", err)
 		}
 	}()
 
@@ -244,122 +249,144 @@ func run() int {
 	expireAtMax := time.Now().UTC().Unix() + int64(lockRelease) + 1
 	expireAtMin := time.Now().UTC().Unix() + int64(lockGrace) + 1
 
-	// Determine if we should show the name of the Redis key being used.
-	msg := fmt.Sprintf("Acquiring lock on %s key", redisKey)
-	if util.GetEnvBool(envLockShowKey, defLockShowKey) {
-		slog.Info(msg)
-	} else {
-		slog.Debug(msg)
+	if ret := acquireLock(ctx, rdb, redisKey, expireAtMax, lockRelease); ret != 0 {
+		return ret
 	}
 
-	// Acquire lock.
+	exitCode := runCommand(ctx, command)
+
+	// The context may have been cancelled by a signal, but the lock still needs updating.
+	releaseLock(context.WithoutCancel(ctx), rdb, redisKey, expireAtMin)
+
+	return exitCode
+}
+
+// acquireLock tries to take the lock, holding it until expireAtMax at the latest.
+// It returns 0 if the lock was acquired, or otherwise the exit code for golock.
+func acquireLock(ctx context.Context, rdb *redis.Client, redisKey string, expireAtMax int64, lockRelease int) int {
+	// Determine if we should show the name of the Redis key being used.
+	if util.GetEnvBool(envLockShowKey, defLockShowKey) {
+		slog.Info("Acquiring lock", "key", redisKey)
+	} else {
+		slog.Debug("Acquiring lock", "key", redisKey)
+	}
+
+	// redis.Nil means the key already exists, so the lock is held.
 	acquired, err := rdb.SetArgs(ctx, redisKey, expireAtMax, redis.SetArgs{
 		Mode: "NX",
 		TTL:  time.Duration(lockRelease) * time.Second,
 	}).Result()
-	if err != nil {
-		slog.Error(err.Error())
+	if err != nil && !errors.Is(err, redis.Nil) {
+		slog.Error("Failed to acquire lock", "key", redisKey, "error", err)
 
 		return exitFailure
 	}
 
 	if acquired == "OK" {
-		slog.Debug(fmt.Sprintf("Lock %s acquired", redisKey))
-	} else { // Handle edge cases.
-		expiresAt, err := rdb.Get(ctx, redisKey).Result()
-		if err != nil {
-			slog.Error(fmt.Errorf("failed to get expiration time: %w", err).Error())
+		slog.Debug("Lock acquired", "key", redisKey)
 
-			return exitFailure
-		}
-
-		expiresIn, _ := strconv.Atoi(expiresAt)
-		expiresIn -= int(time.Now().UTC().Unix())
-
-		switch {
-		case expiresIn > 0:
-			slog.Debug(fmt.Sprintf(
-				"Lock %s acquired by another process (expires in %ds)", redisKey, expiresIn,
-			))
-
-			return exitSuccess
-		case expiresIn == 0:
-			slog.Debug(fmt.Sprintf("Lock %s acquired by another process but expiring now", redisKey))
-
-			return exitSuccess
-		default:
-			slog.Debug(fmt.Sprintf(
-				"Lock %s acquired by another process but expired %ds ago", redisKey, -expiresIn,
-			))
-		}
-
-		// Handle expired locks that were not cleaned up properly or not cleaned up yet because the golock that
-		// requested it is still running.
-		// Try to acquire a lock again, confirming that no other running golock beats us to it.
-		reacquire, err := rdb.SetArgs(ctx, redisKey, expireAtMax, redis.SetArgs{
-			Get:     true,
-			KeepTTL: true,
-		}).Result()
-		if err != nil {
-			slog.Error(fmt.Errorf("failed to acquire lock: %w", err).Error())
-
-			return exitFailure
-		}
-
-		expiresIn, _ = strconv.Atoi(reacquire)
-		expiresIn -= int(time.Now().UTC().Unix())
-
-		if expiresIn > 0 {
-			slog.Debug(fmt.Sprintf(
-				"Lock %s was just now acquired by a different process (expires in %ds)",
-				redisKey,
-				expiresIn,
-			))
-
-			return exitSuccess
-		}
+		return 0
 	}
 
-	// Run command with an optional timeout.
+	return checkExistingLock(ctx, rdb, redisKey, expireAtMax)
+}
+
+// checkExistingLock handles a lock that is already held, taking it over if it has expired.
+// It returns 0 if the lock was taken over, or otherwise the exit code for golock.
+// As with cronlock, a key that has disappeared in the meantime (redis.Nil) is treated as having expired long ago.
+func checkExistingLock(ctx context.Context, rdb *redis.Client, redisKey string, expireAtMax int64) int {
+	expiresAt, err := rdb.Get(ctx, redisKey).Result()
+	if err != nil && !errors.Is(err, redis.Nil) {
+		slog.Error("Failed to get the lock expiration time", "key", redisKey, "error", err)
+
+		return exitFailure
+	}
+
+	expiresIn, _ := strconv.Atoi(expiresAt)
+	expiresIn -= int(time.Now().UTC().Unix())
+
+	switch {
+	case expiresIn > 0:
+		slog.Debug("Lock acquired by another process", "key", redisKey,
+			"expiresIn", time.Duration(expiresIn)*time.Second)
+
+		return exitSuccess
+	case expiresIn == 0:
+		slog.Debug("Lock acquired by another process but expiring now", "key", redisKey)
+
+		return exitSuccess
+	default:
+		slog.Debug("Lock acquired by another process but expired", "key", redisKey, "expiredAgo",
+			time.Duration(-expiresIn)*time.Second)
+	}
+
+	// Handle expired locks that were not cleaned up properly or not cleaned up yet because the golock that
+	// requested it is still running.
+	// Try to acquire a lock again, confirming that no other running golock beats us to it.
+	reacquire, err := rdb.SetArgs(ctx, redisKey, expireAtMax, redis.SetArgs{
+		Get:     true,
+		KeepTTL: true,
+	}).Result()
+	if err != nil && !errors.Is(err, redis.Nil) {
+		slog.Error("Failed to acquire lock", "key", redisKey, "error", err)
+
+		return exitFailure
+	}
+
+	expiresIn, _ = strconv.Atoi(reacquire)
+	expiresIn -= int(time.Now().UTC().Unix())
+
+	if expiresIn > 0 {
+		slog.Debug("Lock was just now acquired by a different process", "key", redisKey,
+			"expiresIn", time.Duration(expiresIn)*time.Second)
+
+		return exitSuccess
+	}
+
+	return 0
+}
+
+// runCommand runs the command with an optional timeout, and returns its exit code.
+func runCommand(ctx context.Context, command string) int {
 	timeout := util.GetEnvInt(envLockTimeout, defLockTimeout)
 	exitCode, err := util.RunWithTimeout(ctx, timeout, os.Args[1], os.Args[2:]...)
 
 	if timeout > 0 && exitCode == util.ExitCodeProcessKilled {
-		slog.Error(fmt.Sprintf("emergency: had to kill [%s] after %ds timeout", command, timeout))
+		slog.Error("Emergency: had to kill the command after its timeout", "command", command,
+			"timeout", time.Duration(timeout)*time.Second)
 
 		exitCode = exitTimeout
 	}
 	// Show any errors from trying to run the command that weren't from the command itself.
 	if _, ok := errors.AsType[*exec.ExitError](err); err != nil && !ok {
-		slog.Error(err.Error())
+		slog.Error("Failed to run the command", "command", command, "error", err)
 	}
 
 	if ctx.Err() != nil {
-		slog.Warn(fmt.Sprintf("[%s] stopped: %v", command, context.Cause(ctx)))
+		slog.Warn("Command stopped", "command", command, "cause", context.Cause(ctx))
 	}
 
-	// Command is complete. We can set the key to expire once the minimum grace period has passed.
-	// The context may have been cancelled by a signal, but the lock still needs updating.
-	cleanupCtx := context.WithoutCancel(ctx)
+	return exitCode
+}
 
+// releaseLock sets the lock to expire at expireAtMin, which is once the minimum grace period has passed.
+func releaseLock(ctx context.Context, rdb *redis.Client, redisKey string, expireAtMin int64) {
 	// Set the value of the key to the timestamp defined by the minimum grace period.
 	// This is for the benefit of other instances of golock trying to acquire a lock and being able to say when the
 	// current one is expiring.
-	slog.Debug(fmt.Sprintf("Lock %s set minimum grace period to: %d", redisKey, expireAtMin))
-	_, _ = rdb.SetArgs(cleanupCtx, redisKey, expireAtMin, redis.SetArgs{
+	slog.Debug("Lock set minimum grace period", "key", redisKey, "expireAt", expireAtMin)
+	_, _ = rdb.SetArgs(ctx, redisKey, expireAtMin, redis.SetArgs{
 		Get:     true,
 		KeepTTL: true,
 	}).Result()
 
 	// Set the key to expire after the minimum grace period has passed.
-	slog.Debug(fmt.Sprintf("Lock %s set to expire at: %d", redisKey, expireAtMin))
-	_ = rdb.ExpireAt(cleanupCtx, redisKey, time.Unix(expireAtMin, 0))
-
-	return exitCode
+	slog.Debug("Lock set to expire", "key", redisKey, "expireAt", expireAtMin)
+	_ = rdb.ExpireAt(ctx, redisKey, time.Unix(expireAtMin, 0))
 }
 
 func main() {
-	if os.Getenv(envLockVerbose) == "yes" {
+	if os.Getenv(envLockVerbose) == yes {
 		slog.SetLogLoggerLevel(slog.LevelDebug)
 	}
 
