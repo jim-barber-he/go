@@ -144,7 +144,10 @@ func validatePutOptions() error {
 // args[1] is the path of the SSM parameter to put.
 // args[2] is the value to put, but is only valid to use if --file is not used.
 func doPut(ctx context.Context, args []string) error {
-	ssmClient := getSSMClient(ctx, args[0])
+	ssmClient, err := getSSMClient(ctx, args[0])
+	if err != nil {
+		return err
+	}
 
 	param := getSSMPath(args[0], args[1])
 

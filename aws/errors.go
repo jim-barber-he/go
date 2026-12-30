@@ -6,6 +6,7 @@ import (
 )
 
 var (
+	// ErrSSOTimeout is returned when an AWS SSO login is not completed in time.
 	ErrSSOTimeout = errors.New("SSO login attempt timed out")
 
 	errBrowserLogin       = errors.New("browser login failed")
@@ -15,7 +16,11 @@ var (
 	errDirCreate          = errors.New("failed to create directory")
 	errGetCachePath       = errors.New("failed to get cache file path")
 	errGetToken           = errors.New("failed to get token")
+	errListenerAddr       = errors.New("callback server listener address is not TCP")
+	errLoadConfig         = errors.New("failed to load AWS config")
+	errLoadSourceProfile  = errors.New("failed to load source profile")
 	errMarshalJSON        = errors.New("failed to marshal cache data to JSON")
+	errNoSSOProfile       = errors.New("current AWS profile does not support AWS SSO")
 	errOpenBrowser        = errors.New("failed to open browser for authentication")
 	errParameterDelete    = errors.New("failed to delete parameter")
 	errParameterDescribe  = errors.New("failed to describe parameter")
@@ -24,6 +29,8 @@ var (
 	errParameterPut       = errors.New("failed to put parameter")
 	errParametersValidate = errors.New("failed to validate parameters")
 	errRegisterClient     = errors.New("failed to register client")
+	errSSOLogin           = errors.New("failed to perform AWS SSO login")
+	errStartListener      = errors.New("failed to start local callback server")
 	errStartDeviceAuth    = errors.New("failed to start device authorisation")
 	errUnmarshalCacheFile = errors.New("failed to unmarshal cache file data")
 	errWriteCacheFile     = errors.New("failed to write cache file")

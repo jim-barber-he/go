@@ -2,7 +2,6 @@ package aws_test
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -106,18 +105,15 @@ func TestLoadConfig(t *testing.T) {
 
 			ctx := context.Background()
 
-			// Since loadConfig can panic on AWS config load failures,
-			// we'll test that it doesn't panic with valid input.
-			defer func() {
-				if r := recover(); r != nil {
-					// Only fail if this was an unexpected panic.
-					if !strings.Contains(fmt.Sprintf("%v", r), "failed to load AWS config") {
-						t.Fatalf("loadConfig() panicked unexpectedly: %v", r)
-					}
+			// The test profile may not exist on this machine, so only a config load error is acceptable.
+			cfg, err := awsutil.LoadConfig(ctx, tt.details)
+			if err != nil {
+				if !strings.Contains(err.Error(), "failed to load AWS config") {
+					t.Fatalf("LoadConfig() returned an unexpected error: %v", err)
 				}
-			}()
 
-			cfg := awsutil.LoadConfig(ctx, tt.details)
+				return
+			}
 
 			// Basic validation that we got a config back.
 			if cfg.Region == "" && tt.details.Region != "" {
@@ -177,9 +173,11 @@ func TestRefreshSSOToken(t *testing.T) {
 	testTime := time.Now().UTC()
 
 	tests := []struct {
-		name          string
-		cache         *awsutil.SsoCacheData
-		mockFunc      func(ctx context.Context, params *ssooidc.CreateTokenInput) (*ssooidc.CreateTokenOutput, error)
+		name     string
+		cache    *awsutil.SsoCacheData
+		mockFunc func(
+			ctx context.Context, params *ssooidc.CreateTokenInput,
+		) (*ssooidc.CreateTokenOutput, error)
 		expectedError bool
 		errorContains string
 	}{
@@ -190,7 +188,9 @@ func TestRefreshSSOToken(t *testing.T) {
 				ClientSecret: ssoClientSecret,
 				RefreshToken: ssoRefreshToken,
 			},
-			mockFunc: func(_ context.Context, _ *ssooidc.CreateTokenInput) (*ssooidc.CreateTokenOutput, error) {
+			mockFunc: func(
+				_ context.Context, _ *ssooidc.CreateTokenInput,
+			) (*ssooidc.CreateTokenOutput, error) {
 				return &ssooidc.CreateTokenOutput{
 					AccessToken:  aws.String("new-access-token"),
 					ExpiresIn:    3600,
@@ -206,7 +206,9 @@ func TestRefreshSSOToken(t *testing.T) {
 				ClientSecret: ssoClientSecret,
 				RefreshToken: ssoRefreshToken,
 			},
-			mockFunc: func(_ context.Context, _ *ssooidc.CreateTokenInput) (*ssooidc.CreateTokenOutput, error) {
+			mockFunc: func(
+				_ context.Context, _ *ssooidc.CreateTokenInput,
+			) (*ssooidc.CreateTokenOutput, error) {
 				return &ssooidc.CreateTokenOutput{
 					AccessToken: aws.String("new-access-token"),
 					ExpiresIn:   3600,
@@ -222,7 +224,9 @@ func TestRefreshSSOToken(t *testing.T) {
 				ClientSecret: ssoClientSecret,
 				RefreshToken: "invalid-refresh-token",
 			},
-			mockFunc: func(_ context.Context, _ *ssooidc.CreateTokenInput) (*ssooidc.CreateTokenOutput, error) {
+			mockFunc: func(
+				_ context.Context, _ *ssooidc.CreateTokenInput,
+			) (*ssooidc.CreateTokenOutput, error) {
 				return nil, &types.InvalidGrantException{Message: aws.String("Invalid grant")}
 			},
 			expectedError: true,
@@ -235,7 +239,9 @@ func TestRefreshSSOToken(t *testing.T) {
 				ClientSecret: ssoClientSecret,
 				RefreshToken: ssoRefreshToken,
 			},
-			mockFunc: func(_ context.Context, _ *ssooidc.CreateTokenInput) (*ssooidc.CreateTokenOutput, error) {
+			mockFunc: func(
+				_ context.Context, _ *ssooidc.CreateTokenInput,
+			) (*ssooidc.CreateTokenOutput, error) {
 				return nil, errAPIError
 			},
 			expectedError: true,
@@ -475,8 +481,8 @@ func TestCheckSharedConfig(t *testing.T) {
 	tests := []struct {
 		name          string
 		sharedConfig  config.SharedConfig
-		expectPanic   bool
-		panicContains string
+		expectError   bool
+		errorContains string
 	}{
 		{
 			name: "config with SSO session",
@@ -487,7 +493,7 @@ func TestCheckSharedConfig(t *testing.T) {
 					SSORegion:   awsRegion,
 				},
 			},
-			expectPanic: false,
+			expectError: false,
 		},
 		{
 			name: "config without SSO session and no source profile",
@@ -495,8 +501,8 @@ func TestCheckSharedConfig(t *testing.T) {
 				SSOSession:        nil,
 				SourceProfileName: "",
 			},
-			expectPanic:   true,
-			panicContains: "Current AWS Profile does not support AWS SSO",
+			expectError:   true,
+			errorContains: "current AWS profile does not support AWS SSO",
 		},
 	}
 
@@ -504,27 +510,28 @@ func TestCheckSharedConfig(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			if tt.expectPanic {
-				defer func() {
-					r := recover()
-					if r == nil {
-						t.Fatal("expected panic but got none")
-					}
+			ctx := context.Background()
+			result, err := awsutil.CheckSharedConfig(ctx, tt.sharedConfig)
 
-					if tt.panicContains != "" && !strings.Contains(fmt.Sprintf("%v", r), tt.panicContains) {
-						t.Fatalf("expected panic to contain %q, got %q", tt.panicContains, r)
-					}
-				}()
+			if tt.expectError {
+				if err == nil {
+					t.Fatal("expected error but got nil")
+				}
+
+				if tt.errorContains != "" && !strings.Contains(err.Error(), tt.errorContains) {
+					t.Fatalf("expected error to contain %q, got %q", tt.errorContains, err.Error())
+				}
+
+				return
 			}
 
-			ctx := context.Background()
-			result := awsutil.CheckSharedConfig(ctx, tt.sharedConfig)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
 
-			if !tt.expectPanic {
-				// Should return the same config if it has an SSO session.
-				if result.SSOSession == nil {
-					t.Error("expected result to have SSOSession")
-				}
+			// Should return the same config if it has an SSO session.
+			if result.SSOSession == nil {
+				t.Error("expected result to have SSOSession")
 			}
 		})
 	}
@@ -555,9 +562,11 @@ func TestSSOTokenWait(t *testing.T) {
 
 	tests := []struct {
 		name            string
-		mockCreateToken func(ctx context.Context, params *ssooidc.CreateTokenInput) (*ssooidc.CreateTokenOutput, error)
-		expectedError   bool
-		errorContains   string
+		mockCreateToken func(
+			ctx context.Context, params *ssooidc.CreateTokenInput,
+		) (*ssooidc.CreateTokenOutput, error)
+		expectedError bool
+		errorContains string
 	}{
 		{
 			name: "successful token creation on first try",
@@ -648,7 +657,8 @@ func TestSSOTokenWait(t *testing.T) {
 			}
 
 			if aws.ToString(token.AccessToken) != ssoAccessToken {
-				t.Errorf("expected access token %q, got %q", ssoAccessToken, aws.ToString(token.AccessToken))
+				t.Errorf("expected access token %q, got %q",
+					ssoAccessToken, aws.ToString(token.AccessToken))
 			}
 		})
 	}

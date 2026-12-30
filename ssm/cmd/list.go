@@ -138,7 +138,10 @@ func validateListOptions() error {
 // args[0] is the name of the AWS Profile to use when accessing the SSM parameter store.
 // args[1] is the path of the SSM parameter to list.
 func doList(ctx context.Context, args []string) error {
-	ssmClient := getSSMClient(ctx, args[0])
+	ssmClient, err := getSSMClient(ctx, args[0])
+	if err != nil {
+		return err
+	}
 
 	var path string
 	if len(args) > 1 {

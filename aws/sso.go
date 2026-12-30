@@ -59,6 +59,7 @@ type LoginSessionDetails struct {
 	Region  string
 }
 
+// SsoCacheData is the AWS SSO token cache file format, as stored under ~/.aws/sso/cache by the AWS SDK and CLI.
 type SsoCacheData struct {
 	StartURL              string    `json:"startUrl"`
 	Region                string    `json:"region"`
@@ -82,7 +83,7 @@ func WithSharedConfigProfileAndRegion(profile, region string) config.LoadOptions
 }
 
 // LoadConfig is a helper function to load the AWS configuration with the provided details.
-func LoadConfig(ctx context.Context, details *LoginSessionDetails) aws.Config {
+func LoadConfig(ctx context.Context, details *LoginSessionDetails) (aws.Config, error) {
 	var (
 		cfg aws.Config
 		err error
@@ -102,60 +103,44 @@ func LoadConfig(ctx context.Context, details *LoginSessionDetails) aws.Config {
 	}
 
 	if err != nil {
-		log.Panicf("failed to load AWS config: %v", err)
+		return aws.Config{}, fmt.Errorf("%w: %w", errLoadConfig, err)
 	}
 
-	return cfg
+	return cfg, nil
 }
 
 // Login gets a session to AWS, optionally specifying an AWS Profile & Region to use via the LoginSessionDetails option.
 // If the session in the on-disk cache files are invalid, then perform the AWS SSO workflow to have the user login.
-func Login(ctx context.Context, details *LoginSessionDetails, clientName string) aws.Config {
+func Login(ctx context.Context, details *LoginSessionDetails, clientName string) (aws.Config, error) {
 	// Load the AWS configuration based on the provided details.
-	cfg := LoadConfig(ctx, details)
-
-	// Check if the AWS SSO session is valid.
-	_, err := sts.NewFromConfig(cfg).GetCallerIdentity(ctx, &sts.GetCallerIdentityInput{})
-	if err == nil {
-		// Session is valid.
-		return cfg
+	cfg, err := LoadConfig(ctx, details)
+	if err != nil {
+		return aws.Config{}, err
 	}
 
-	// Recurse from assumed roles to the parent role until we find the configuration containing the SSO login details.
-	sharedConfig := CheckSharedConfig(ctx, getSharedConfig(&cfg))
+	// Check if the AWS SSO session is valid.
+	_, err = sts.NewFromConfig(cfg).GetCallerIdentity(ctx, &sts.GetCallerIdentityInput{})
+	if err == nil {
+		// Session is valid.
+		return cfg, nil
+	}
+
+	// Recurse from assumed roles to the parent role until we find the configuration containing the SSO login
+	// details.
+	sharedConfig, err := CheckSharedConfig(ctx, getSharedConfig(&cfg))
+	if err != nil {
+		return aws.Config{}, err
+	}
 
 	// Try to refresh token before full login.
-	cachePath, err := GetCacheFilePath(sharedConfig.SSOSessionName, sharedConfig.SSOSession.SSOStartURL)
-	if err == nil {
-		cache, err := ReadCacheFile(cachePath)
-		if err == nil {
-			if time.Now().UTC().After(cache.ExpiresAt) {
-				// Expired, try refresh.
-				if cache.RefreshToken != "" {
-					refreshed, err := refreshSSOToken(ctx, cache, newSSOOIDCClient(cfg, sharedConfig))
-					if err == nil {
-						_ = WriteCacheFile(cachePath, refreshed)
-
-						return cfg
-					}
-
-					if _, ok := errors.AsType[*types.InvalidGrantException](err); ok {
-						log.Println("Token expired, falling back to login")
-					} else {
-						log.Printf("Token refresh failed, falling back to login: %v", err)
-					}
-				}
-			} else {
-				// Still valid — skip login.
-				return cfg
-			}
-		}
+	if cachedTokenValid(ctx, cfg, sharedConfig) {
+		return cfg, nil
 	}
 
 	// Session is not valid, so need to perform an AWS SSO login.
 	err = ssoLogin(ctx, cfg, sharedConfig, clientName)
 	if err != nil {
-		log.Panicf("failed to perform AWS SSO login: %v", err)
+		return aws.Config{}, fmt.Errorf("%w: %w", errSSOLogin, err)
 	}
 
 	/* I don't have to fetch cfg again. It seems independent of the SSO sign-in...
@@ -172,7 +157,44 @@ func Login(ctx context.Context, details *LoginSessionDetails, clientName string)
 	}
 	*/
 
-	return cfg
+	return cfg, nil
+}
+
+// cachedTokenValid reports whether the cached SSO token is still valid, refreshing it first if it has expired and has
+// a refresh token.
+func cachedTokenValid(ctx context.Context, cfg aws.Config, sharedConfig config.SharedConfig) bool {
+	cachePath, err := GetCacheFilePath(sharedConfig.SSOSessionName, sharedConfig.SSOSession.SSOStartURL)
+	if err != nil {
+		return false
+	}
+
+	cache, err := ReadCacheFile(cachePath)
+	if err != nil {
+		return false
+	}
+
+	if !time.Now().UTC().After(cache.ExpiresAt) {
+		return true
+	}
+
+	if cache.RefreshToken == "" {
+		return false
+	}
+
+	refreshed, err := refreshSSOToken(ctx, cache, newSSOOIDCClient(cfg, sharedConfig))
+	if err == nil {
+		_ = WriteCacheFile(cachePath, refreshed)
+
+		return true
+	}
+
+	if _, ok := errors.AsType[*types.InvalidGrantException](err); ok {
+		log.Println("Token expired, falling back to login")
+	} else {
+		log.Printf("Token refresh failed, falling back to login: %v", err)
+	}
+
+	return false
 }
 
 // refreshSSOToken attempts to refresh the AWS SSO token using the refresh token stored in the cache.
@@ -212,7 +234,7 @@ func ssoLogin(ctx context.Context, cfg aws.Config, sharedConfig config.SharedCon
 
 		cacheData, err = ssoLoginWithDeviceAuthorization(ctx, cfg, sharedConfig, clientName)
 		if err != nil {
-			return fmt.Errorf("failed to perform AWS SSO login: %w", err)
+			return err
 		}
 	}
 
@@ -248,7 +270,10 @@ func ssoLoginWithPKCE(
 	serverCtx, stopServer := context.WithCancel(ctx)
 	defer stopServer()
 
-	redirectURI, resultChan := localCallbackServer(serverCtx, expectedState)
+	redirectURI, resultChan, err := localCallbackServer(serverCtx, expectedState)
+	if err != nil {
+		return nil, err
+	}
 
 	registerClient, err := ssooidcClient.RegisterClient(ctx, &ssooidc.RegisterClientInput{
 		ClientName:   aws.String(clientName),
@@ -370,7 +395,7 @@ type callbackResult struct {
 // localCallbackServer starts a local HTTP server to handle the callback from the AWS SSO login.
 // It listens on a random port and returns the redirect URI and a channel to receive the callback's result.
 // The server is closed when ctx is done.
-func localCallbackServer(ctx context.Context, expectedState string) (string, <-chan callbackResult) {
+func localCallbackServer(ctx context.Context, expectedState string) (string, <-chan callbackResult, error) {
 	const httpReadTimeout = 5 * time.Second
 
 	var lc net.ListenConfig
@@ -380,12 +405,14 @@ func localCallbackServer(ctx context.Context, expectedState string) (string, <-c
 	// Create a TCP listener on 127.0.0.1 on a random unused port.
 	listener, err := lc.Listen(ctx, "tcp", "127.0.0.1:0")
 	if err != nil {
-		log.Fatalf("failed to start listener: %v", err)
+		return "", nil, fmt.Errorf("%w: %w", errStartListener, err)
 	}
 
 	addr, ok := listener.Addr().(*net.TCPAddr)
 	if !ok {
-		log.Fatalf("listener.Addr() was not a *net.TCPAddr")
+		_ = listener.Close()
+
+		return "", nil, errListenerAddr
 	}
 
 	redirectURI := fmt.Sprintf("http://127.0.0.1:%d/oauth/callback", addr.Port)
@@ -413,7 +440,7 @@ func localCallbackServer(ctx context.Context, expectedState string) (string, <-c
 		}
 	}()
 
-	return redirectURI, resultChan
+	return redirectURI, resultChan, nil
 }
 
 // callbackHandler handles the browser login's redirect back to the local callback server.
@@ -559,19 +586,21 @@ func ssoTokenWait(
 // details. If not, and it references a source profile, then load that and call this function again (recurse) to
 // check that, and so on. Eventually you'll hit a valid profile, or you'll get to the top-level where there is no
 // valid SSO session details at which point it has to give up.
-func CheckSharedConfig(ctx context.Context, sharedConfig config.SharedConfig) config.SharedConfig {
+func CheckSharedConfig(ctx context.Context, sharedConfig config.SharedConfig) (config.SharedConfig, error) {
 	if sharedConfig.SSOSession != nil {
-		return sharedConfig
+		return sharedConfig, nil
 	}
 
 	if sharedConfig.SourceProfileName == "" {
-		log.Panic("Current AWS Profile does not support AWS SSO")
+		return config.SharedConfig{}, errNoSSOProfile
 	}
 
 	// Check the source profile.
 	cfg, err := config.LoadDefaultConfig(ctx, config.WithSharedConfigProfile(sharedConfig.SourceProfileName))
 	if err != nil {
-		log.Panicf("failed to load source profile %s: %v", sharedConfig.SourceProfileName, err)
+		return config.SharedConfig{}, fmt.Errorf(
+			"%w %s: %w", errLoadSourceProfile, sharedConfig.SourceProfileName, err,
+		)
 	}
 
 	return CheckSharedConfig(ctx, getSharedConfig(&cfg))
