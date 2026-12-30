@@ -306,9 +306,10 @@ func TestSSMDescribeParameter(t *testing.T) {
 			}
 
 			ctx := context.Background()
-			allowedPattern, description, keyID, lastModUser, policies, tier, err := awsutil.SSMDescribeParameter(
-				ctx, mockClient, tt.parameterName,
-			)
+
+			var param awsutil.SSMParameter
+
+			err := awsutil.SSMDescribeParameter(ctx, mockClient, tt.parameterName, &param)
 
 			if tt.expectedError {
 				if err == nil {
@@ -326,28 +327,30 @@ func TestSSMDescribeParameter(t *testing.T) {
 				t.Fatalf("unexpected error: %v", err)
 			}
 
-			if allowedPattern != tt.expectedAllowedPattern {
-				t.Errorf("expected allowedPattern %q, got %q", tt.expectedAllowedPattern, allowedPattern)
+			if param.AllowedPattern != tt.expectedAllowedPattern {
+				t.Errorf("expected allowedPattern %q, got %q",
+					tt.expectedAllowedPattern, param.AllowedPattern)
 			}
 
-			if description != tt.expectedDescription {
-				t.Errorf("expected description %q, got %q", tt.expectedDescription, description)
+			if param.Description != tt.expectedDescription {
+				t.Errorf("expected description %q, got %q", tt.expectedDescription, param.Description)
 			}
 
-			if keyID != tt.expectedKeyID {
-				t.Errorf("expected keyID %q, got %q", tt.expectedKeyID, keyID)
+			if param.KeyID != tt.expectedKeyID {
+				t.Errorf("expected keyID %q, got %q", tt.expectedKeyID, param.KeyID)
 			}
 
-			if lastModUser != tt.expectedLastModUser {
-				t.Errorf("expected lastModifiedUser %q, got %q", tt.expectedLastModUser, lastModUser)
+			if param.LastModifiedUser != tt.expectedLastModUser {
+				t.Errorf("expected lastModifiedUser %q, got %q",
+					tt.expectedLastModUser, param.LastModifiedUser)
 			}
 
-			if policies != tt.expectedPolicies {
-				t.Errorf("expected policies %q, got %q", tt.expectedPolicies, policies)
+			if param.Policies != tt.expectedPolicies {
+				t.Errorf("expected policies %q, got %q", tt.expectedPolicies, param.Policies)
 			}
 
-			if tier != tt.expectedTier {
-				t.Errorf("expected tier %v, got %v", tt.expectedTier, tier)
+			if param.Tier != tt.expectedTier {
+				t.Errorf("expected tier %v, got %v", tt.expectedTier, param.Tier)
 			}
 		})
 	}

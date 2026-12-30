@@ -130,19 +130,10 @@ func SSMDelete(ctx context.Context, ssmClient SSMClientInterface, name string) e
 	return nil
 }
 
-// SSMDescribeParameter returns extra fields for an SSM parameter that the GetParameter() call does not cover.
+// SSMDescribeParameter fills in the fields of param for the named SSM parameter that the GetParameter() call does
+// not cover.
 // If there is no encryption key because the parameter is a String, then the key ID will be an empty string.
-func SSMDescribeParameter(
-	ctx context.Context, ssmClient SSMClientInterface, name string,
-) (
-	allowedPattern string,
-	description string,
-	keyID string,
-	lastModifiedUser string,
-	policies string,
-	tier types.ParameterTier,
-	err error,
-) {
+func SSMDescribeParameter(ctx context.Context, ssmClient SSMClientInterface, name string, param *SSMParameter) error {
 	output, err := ssmClient.DescribeParameters(ctx, &ssm.DescribeParametersInput{
 		ParameterFilters: []types.ParameterStringFilter{
 			{
@@ -153,41 +144,41 @@ func SSMDescribeParameter(
 		},
 	})
 	if err != nil {
-		err = fmt.Errorf("%w: %w", NewParameterDescribeError(name), err)
-		return
+		return fmt.Errorf("%w: %w", NewParameterDescribeError(name), err)
 	}
 
 	if len(output.Parameters) != 1 {
-		err = NewOneParameterError(len(output.Parameters))
-		return
+		return fmt.Errorf(
+			"%w: %w", NewParameterDescribeError(name), NewOneParameterError(len(output.Parameters)),
+		)
 	}
 
-	param := output.Parameters[0]
+	metadata := output.Parameters[0]
 
-	allowedPattern = aws.ToString(param.AllowedPattern)
-	description = aws.ToString(param.Description)
+	param.AllowedPattern = aws.ToString(metadata.AllowedPattern)
+	param.Description = aws.ToString(metadata.Description)
 
-	if param.Type == types.ParameterTypeSecureString {
-		keyID = aws.ToString(param.KeyId)
+	if metadata.Type == types.ParameterTypeSecureString {
+		param.KeyID = aws.ToString(metadata.KeyId)
 	}
 
-	lastModifiedUser = aws.ToString(param.LastModifiedUser)
+	param.LastModifiedUser = aws.ToString(metadata.LastModifiedUser)
 
-	// param.Policies is of type []types.ParameterInlinePolicy.
+	// metadata.Policies is of type []types.ParameterInlinePolicy.
 	// We need to take the policy text components to build a JSON array.
-	if len(param.Policies) > 0 {
+	if len(metadata.Policies) > 0 {
 		var jsonArray []string
 
-		for _, policy := range param.Policies {
+		for _, policy := range metadata.Policies {
 			jsonArray = append(jsonArray, aws.ToString(policy.PolicyText))
 		}
 
-		policies = "[" + strings.Join(jsonArray, ",") + "]"
+		param.Policies = "[" + strings.Join(jsonArray, ",") + "]"
 	}
 
-	tier = param.Tier
+	param.Tier = metadata.Tier
 
-	return
+	return nil
 }
 
 // SSMGet returns a populated SSMParameter structure populated with details of a named SSM parameter from the
@@ -233,17 +224,7 @@ func SSMGet(ctx context.Context, ssmClient SSMClientInterface, name string, desc
 
 	if describe {
 		grp.Go(func() error {
-			var err error
-
-			param.AllowedPattern,
-				param.Description,
-				param.KeyID,
-				param.LastModifiedUser,
-				param.Policies,
-				param.Tier,
-				err = SSMDescribeParameter(ctx, ssmClient, name)
-
-			return err
+			return SSMDescribeParameter(ctx, ssmClient, name, &param)
 		})
 	}
 
@@ -293,53 +274,7 @@ func SSMList(
 		return params, nil
 	}
 
-	// Describe each parameter in parallel to get extra attributes.
-	result := make([]SSMParameter, len(params))
-
-	// Use a semaphore to limit concurrency to avoid overwhelming the SSM API.
-	ssmConcurrency := make(chan struct{}, ssmConcurrencyLimit)
-	grp := new(errgroup.Group)
-
-	for idx := range params {
-		// Acquire a semaphore.
-		ssmConcurrency <- struct{}{}
-
-		// Capture the current value of the loop variable.
-		// The goroutines can't reference the loop variable directly since they run in parallel and will get its
-		// value at the time they run.
-		index := idx
-
-		grp.Go(func() error {
-			// Release the semaphore upon completion.
-			defer func() { <-ssmConcurrency }()
-
-			var err error
-
-			param := params[index]
-
-			param.AllowedPattern,
-				param.Description,
-				param.KeyID,
-				param.LastModifiedUser,
-				param.Policies,
-				param.Tier,
-				err = SSMDescribeParameter(ctx, ssmClient, param.Name)
-			if err != nil {
-				return fmt.Errorf("%w: %w", NewParameterDescribeError(param.Name), err)
-			}
-
-			result[idx] = param
-
-			return nil
-		})
-	}
-
-	err := grp.Wait()
-	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrGoRoutine, err)
-	}
-
-	return result, nil
+	return ssmDescribeAll(ctx, ssmClient, params)
 }
 
 // SSMListSafeDecrypt returns a list of parameters below a path in the SSM parameter store.
@@ -394,44 +329,20 @@ func SSMListSafeDecrypt(
 		return params, nil
 	}
 
-	// Describe each parameter in parallel to get extra attributes.
-	result := make([]SSMParameter, len(params))
+	return ssmDescribeAll(ctx, ssmClient, params)
+}
 
-	// Use a semaphore to limit concurrency to avoid overwhelming the SSM API.
-	ssmConcurrency := make(chan struct{}, ssmConcurrencyLimit)
+// ssmDescribeAll describes each parameter in parallel to add its extra attributes, limiting how many SSM API calls
+// run at once.
+func ssmDescribeAll(
+	ctx context.Context, ssmClient SSMClientInterface, params []SSMParameter,
+) ([]SSMParameter, error) {
 	grp := new(errgroup.Group)
+	grp.SetLimit(ssmConcurrencyLimit)
 
 	for idx := range params {
-		// Acquire a semaphore.
-		ssmConcurrency <- struct{}{}
-
-		// Capture the current value of the loop variable.
-		// The goroutines can't reference the loop variable directly since they run in parallel and will get its
-		// value at the time they run.
-		index := idx
-
 		grp.Go(func() error {
-			// Release the semaphore upon completion.
-			defer func() { <-ssmConcurrency }()
-
-			var err error
-
-			param := params[index]
-
-			param.AllowedPattern,
-				param.Description,
-				param.KeyID,
-				param.LastModifiedUser,
-				param.Policies,
-				param.Tier,
-				err = SSMDescribeParameter(ctx, ssmClient, param.Name)
-			if err != nil {
-				return fmt.Errorf("%w: %w", NewParameterDescribeError(param.Name), err)
-			}
-
-			result[idx] = param
-
-			return nil
+			return SSMDescribeParameter(ctx, ssmClient, params[idx].Name, &params[idx])
 		})
 	}
 
@@ -440,7 +351,7 @@ func SSMListSafeDecrypt(
 		return nil, err //nolint:wrapcheck // The goroutines' errors already have context.
 	}
 
-	return result, nil
+	return params, nil
 }
 
 // SSMPut creates or updates a parameter in the SSM Parameter store.
