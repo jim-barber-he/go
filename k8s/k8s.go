@@ -207,32 +207,48 @@ func NodeIsSpot(node *v1.Node) bool {
 	return node.Labels["node-role.kubernetes.io/spot-worker"] != ""
 }
 
+// podState holds the READY, STATUS and RESTARTS values for a pod as they are worked out from its containers.
+type podState struct {
+	initializing    bool
+	ready           int
+	restarts        restartInfo
+	sidecarRestarts restartInfo
+	status          string
+}
+
+// restartInfo holds the number of times containers have restarted, and when the most recent restart was.
+type restartInfo struct {
+	count int
+	last  time.Time
+}
+
+// String returns the restarts as shown in the RESTARTS column of kubectl output, such as "3 (2d4h ago)".
+func (r *restartInfo) String() string {
+	restarts := strconv.Itoa(r.count)
+	if r.count != 0 && !r.last.IsZero() {
+		restarts += fmt.Sprintf(" (%s ago)", util.FormatAge(r.last))
+	}
+
+	return restarts
+}
+
+// add includes a container's restarts.
+func (r *restartInfo) add(status *v1.ContainerStatus) {
+	r.count += int(status.RestartCount)
+
+	terminated := status.LastTerminationState.Terminated
+	if terminated != nil && r.last.Before(terminated.FinishedAt.Time) {
+		r.last = terminated.FinishedAt.Time
+	}
+}
+
 // PodDetails returns details on pods as you would see in the READY, STATUS, and RESTARTS columns of kubectl output.
 // The READY would be built up via "readyContainers/totalContainers".
 // Based on: printPod() function in pkg/printers/internalversion/printers.go of the kubernetes source code.
 func PodDetails(pod *v1.Pod) PodInfo {
-	restartCount := 0
-	restartableInitContainerRestarts := 0
 	totalContainers := len(pod.Spec.Containers)
-	readyContainers := 0
-	lastRestartDate := time.Time{}
-	lastRestartableInitContainerRestartDate := time.Time{}
 
-	podPhase := string(pod.Status.Phase)
-
-	status := podPhase
-	if pod.Status.Reason != "" {
-		status = pod.Status.Reason
-	}
-
-	// If the Pod carries {type:PodScheduled, reason:SchedulingGated}, set status to 'SchedulingGated'.
-	for _, condition := range pod.Status.Conditions {
-		if condition.Type == v1.PodScheduled && condition.Reason == "SchedulingGated" {
-			status = "SchedulingGated"
-		}
-	}
-
-	initContainers := make(map[string]*v1.Container)
+	initContainers := make(map[string]*v1.Container, len(pod.Spec.InitContainers))
 	for i := range pod.Spec.InitContainers {
 		initContainers[pod.Spec.InitContainers[i].Name] = &pod.Spec.InitContainers[i]
 		if IsRestartableInitContainer(&pod.Spec.InitContainers[i]) {
@@ -240,124 +256,127 @@ func PodDetails(pod *v1.Pod) PodInfo {
 		}
 	}
 
-	initializing := false
+	state := podState{status: initialPodStatus(pod)}
+	state.addInitContainers(pod, initContainers)
 
-	for idx, icStatus := range pod.Status.InitContainerStatuses {
-		restartCount += int(icStatus.RestartCount)
-		if icStatus.LastTerminationState.Terminated != nil {
-			terminatedDate := icStatus.LastTerminationState.Terminated.FinishedAt.Time
-			if lastRestartDate.Before(terminatedDate) {
-				lastRestartDate = terminatedDate
-			}
+	if !state.initializing || IsPodInitializedConditionTrue(&pod.Status) {
+		state.restarts = state.sidecarRestarts
+		state.addContainers(pod)
+	}
+
+	if pod.DeletionTimestamp != nil {
+		switch {
+		case pod.Status.Reason == "NodeLost":
+			state.status = "Unknown"
+		case pod.Status.Phase != v1.PodFailed && pod.Status.Phase != v1.PodSucceeded:
+			state.status = "Terminating"
 		}
+	}
 
-		if IsRestartableInitContainer(initContainers[icStatus.Name]) {
-			restartableInitContainerRestarts += int(icStatus.RestartCount)
-			if icStatus.LastTerminationState.Terminated != nil {
-				terminatedDate := icStatus.LastTerminationState.Terminated.FinishedAt.Time
-				if lastRestartableInitContainerRestartDate.Before(terminatedDate) {
-					lastRestartableInitContainerRestartDate = terminatedDate
-				}
-			}
+	return PodInfo{
+		ReadyContainers: state.ready,
+		TotalContainers: totalContainers,
+		Status:          state.status,
+		Restarts:        state.restarts.String(),
+	}
+}
+
+// initialPodStatus returns the status of a pod before its containers are looked at.
+func initialPodStatus(pod *v1.Pod) string {
+	for _, condition := range pod.Status.Conditions {
+		if condition.Type == v1.PodScheduled && condition.Reason == "SchedulingGated" {
+			return "SchedulingGated"
+		}
+	}
+
+	return cmp.Or(pod.Status.Reason, string(pod.Status.Phase))
+}
+
+// addInitContainers works through the init containers until it finds one that has not finished, and sets the status
+// from it.
+// Restartable init containers (sidecars) that have started count towards the ready containers instead.
+func (s *podState) addInitContainers(pod *v1.Pod, initContainers map[string]*v1.Container) {
+	for idx := range pod.Status.InitContainerStatuses {
+		icStatus := &pod.Status.InitContainerStatuses[idx]
+		restartable := IsRestartableInitContainer(initContainers[icStatus.Name])
+
+		s.restarts.add(icStatus)
+
+		if restartable {
+			s.sidecarRestarts.add(icStatus)
 		}
 
 		switch {
 		case icStatus.State.Terminated != nil && icStatus.State.Terminated.ExitCode == 0:
 			continue
-		case IsRestartableInitContainer(initContainers[icStatus.Name]) &&
-			icStatus.Started != nil && *icStatus.Started:
+		case restartable && icStatus.Started != nil && *icStatus.Started:
 			if icStatus.Ready {
-				readyContainers++
+				s.ready++
 			}
 
 			continue
-		case icStatus.State.Terminated != nil:
-			// Initialization has failed.
-			if len(icStatus.State.Terminated.Reason) == 0 {
-				if icStatus.State.Terminated.Signal != 0 {
-					status = fmt.Sprintf("Init:Signal:%d", icStatus.State.Terminated.Signal)
-				} else {
-					status = fmt.Sprintf("Init:ExitCode:%d", icStatus.State.Terminated.ExitCode)
-				}
-			} else {
-				status = "Init:" + icStatus.State.Terminated.Reason
-			}
-
-			initializing = true
-		case icStatus.State.Waiting != nil &&
-			len(icStatus.State.Waiting.Reason) > 0 &&
-			icStatus.State.Waiting.Reason != "PodInitializing":
-			status = "Init:" + icStatus.State.Waiting.Reason
-			initializing = true
-		default:
-			status = fmt.Sprintf("Init:%d/%d", idx, len(pod.Spec.InitContainers))
-			initializing = true
 		}
 
-		break
+		s.status = initContainerStatus(icStatus, idx, len(pod.Spec.InitContainers))
+		s.initializing = true
+
+		return
 	}
+}
 
-	if !initializing || IsPodInitializedConditionTrue(&pod.Status) {
-		restartCount = restartableInitContainerRestarts
-		lastRestartDate = lastRestartableInitContainerRestartDate
-		hasRunning := false
+// initContainerStatus returns the pod status for an init container that has not finished, where idx is its position
+// in the list of init containers.
+func initContainerStatus(icStatus *v1.ContainerStatus, idx, total int) string {
+	switch {
+	case icStatus.State.Terminated != nil:
+		// Initialization has failed.
+		return "Init:" + terminatedStatus(icStatus.State.Terminated)
+	case icStatus.State.Waiting != nil &&
+		icStatus.State.Waiting.Reason != "" &&
+		icStatus.State.Waiting.Reason != "PodInitializing":
+		return "Init:" + icStatus.State.Waiting.Reason
+	default:
+		return fmt.Sprintf("Init:%d/%d", idx, total)
+	}
+}
 
-		for _, cStatus := range slices.Backward(pod.Status.ContainerStatuses) {
-			restartCount += int(cStatus.RestartCount)
-			if cStatus.LastTerminationState.Terminated != nil {
-				terminatedDate := cStatus.LastTerminationState.Terminated.FinishedAt.Time
-				if lastRestartDate.Before(terminatedDate) {
-					lastRestartDate = terminatedDate
-				}
-			}
+// addContainers sets the status from the pod's containers and counts the ready ones.
+func (s *podState) addContainers(pod *v1.Pod) {
+	hasRunning := false
 
-			switch {
-			case cStatus.State.Waiting != nil && cStatus.State.Waiting.Reason != "":
-				status = cStatus.State.Waiting.Reason
-			case cStatus.State.Terminated != nil:
-				if cStatus.State.Terminated.Reason != "" {
-					status = cStatus.State.Terminated.Reason
-				} else {
-					if cStatus.State.Terminated.Signal != 0 {
-						status = fmt.Sprintf("Signal:%d", cStatus.State.Terminated.Signal)
-					} else {
-						status = fmt.Sprintf("ExitCode:%d", cStatus.State.Terminated.ExitCode)
-					}
-				}
-			case cStatus.Ready && cStatus.State.Running != nil:
-				hasRunning = true
-				readyContainers++
-			}
-		}
+	for _, cStatus := range slices.Backward(pod.Status.ContainerStatuses) {
+		s.restarts.add(&cStatus)
 
-		// Change pod status back to "Running" if there is at least one container still reporting as "Running"
-		// status.
-		if status == "Completed" && hasRunning {
-			if HasPodReadyCondition(pod.Status.Conditions) {
-				status = "Running"
-			} else {
-				status = "NotReady"
-			}
+		switch {
+		case cStatus.State.Waiting != nil && cStatus.State.Waiting.Reason != "":
+			s.status = cStatus.State.Waiting.Reason
+		case cStatus.State.Terminated != nil:
+			s.status = terminatedStatus(cStatus.State.Terminated)
+		case cStatus.Ready && cStatus.State.Running != nil:
+			hasRunning = true
+			s.ready++
 		}
 	}
 
-	if pod.DeletionTimestamp != nil {
-		if pod.Status.Reason == "NodeLost" {
-			status = "Unknown"
-		} else if podPhase != "Failed" && podPhase != "Succeeded" {
-			status = "Terminating"
+	// Change pod status back to "Running" if there is at least one container still reporting as "Running"
+	// status.
+	if s.status == "Completed" && hasRunning {
+		if HasPodReadyCondition(pod.Status.Conditions) {
+			s.status = "Running"
+		} else {
+			s.status = "NotReady"
 		}
 	}
+}
 
-	restarts := strconv.Itoa(restartCount)
-	if restartCount != 0 && !lastRestartDate.IsZero() {
-		restarts += fmt.Sprintf(" (%s ago)", util.FormatAge(lastRestartDate))
-	}
-
-	return PodInfo{
-		ReadyContainers: readyContainers,
-		TotalContainers: totalContainers,
-		Status:          status,
-		Restarts:        restarts,
+// terminatedStatus returns the reason a container terminated, or its signal or exit code if there is no reason.
+func terminatedStatus(terminated *v1.ContainerStateTerminated) string {
+	switch {
+	case terminated.Reason != "":
+		return terminated.Reason
+	case terminated.Signal != 0:
+		return fmt.Sprintf("Signal:%d", terminated.Signal)
+	default:
+		return fmt.Sprintf("ExitCode:%d", terminated.ExitCode)
 	}
 }
