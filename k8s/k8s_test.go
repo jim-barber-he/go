@@ -304,7 +304,7 @@ func TestNodeLabels(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			node := &v1.Node{ObjectMeta: metav1.ObjectMeta{Labels: tt.labels}}
+			node := &v1.Node{Labels: tt.labels}
 
 			if got := k8s.NodeAZ(node); got != tt.expectedAZ {
 				t.Errorf("expected AZ %q, got %q", tt.expectedAZ, got)

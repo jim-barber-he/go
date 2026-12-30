@@ -89,3 +89,118 @@ func TestWriteNoHeaders(t *testing.T) {
 		}
 	})
 }
+
+type IntRow struct {
+	Name     string `title:"NAME"`
+	Restarts int    `title:"RESTARTS"`
+}
+
+type BaseRow struct {
+	Name string `title:"NAME"`
+}
+
+type EmbeddedRow struct {
+	BaseRow
+
+	Age string `title:"AGE"`
+}
+
+type UntaggedRow struct {
+	Name  string `title:"NAME"`
+	Extra string
+}
+
+type OmitRow struct {
+	Name string `title:"NAME"`
+	Note string `title:"NOTE,omitempty"`
+}
+
+func TestWriteRowTypes(t *testing.T) {
+	t.Parallel()
+
+	t.Run("value rows", func(t *testing.T) {
+		t.Parallel()
+
+		tbl := texttable.Table[Row]{Rows: []Row{{Name: "a", Value: "x"}}}
+
+		var buf bytes.Buffer
+		tbl.Write(&buf)
+
+		expected := "NAME  VALUE\na     x\n"
+		if buf.String() != expected {
+			t.Errorf("expected %q, got %q", expected, buf.String())
+		}
+	})
+
+	t.Run("non-string field", func(t *testing.T) {
+		t.Parallel()
+
+		tbl := texttable.Table[*IntRow]{Rows: []*IntRow{{Name: "a", Restarts: 3}}}
+
+		var buf bytes.Buffer
+		tbl.Write(&buf)
+
+		expected := "NAME  RESTARTS\na     3\n"
+		if buf.String() != expected {
+			t.Errorf("expected %q, got %q", expected, buf.String())
+		}
+	})
+
+	t.Run("embedded struct", func(t *testing.T) {
+		t.Parallel()
+
+		tbl := texttable.Table[*EmbeddedRow]{Rows: []*EmbeddedRow{{Name: "a", Age: "1d"}}}
+
+		var buf bytes.Buffer
+		tbl.Write(&buf)
+
+		expected := "NAME  AGE\na     1d\n"
+		if buf.String() != expected {
+			t.Errorf("expected %q, got %q", expected, buf.String())
+		}
+	})
+
+	t.Run("field without title is skipped", func(t *testing.T) {
+		t.Parallel()
+
+		tbl := texttable.Table[*UntaggedRow]{Rows: []*UntaggedRow{{Name: "a", Extra: "x"}}}
+
+		var buf bytes.Buffer
+		tbl.Write(&buf)
+
+		expected := "NAME\na\n"
+		if buf.String() != expected {
+			t.Errorf("expected %q, got %q", expected, buf.String())
+		}
+	})
+
+	t.Run("nil rows are skipped", func(t *testing.T) {
+		t.Parallel()
+
+		tbl := texttable.Table[*Row]{Rows: []*Row{{Name: "a", Value: "x"}, nil}}
+
+		var buf bytes.Buffer
+		tbl.Write(&buf)
+
+		expected := "NAME  VALUE\na     x\n"
+		if buf.String() != expected {
+			t.Errorf("expected %q, got %q", expected, buf.String())
+		}
+	})
+
+	t.Run("omitempty column", func(t *testing.T) {
+		t.Parallel()
+
+		empty := texttable.Table[*OmitRow]{Rows: []*OmitRow{{Name: "a"}}}
+		used := texttable.Table[*OmitRow]{Rows: []*OmitRow{{Name: "a"}, {Name: "b", Note: "n"}}}
+
+		var buf bytes.Buffer
+		empty.Write(&buf)
+		used.Write(&buf)
+
+		expected := "NAME\na\nNAME  NOTE\na     \nb     n\n"
+		if buf.String() != expected {
+			t.Errorf("expected %q, got %q", expected, buf.String())
+		}
+	})
+}
