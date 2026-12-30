@@ -401,10 +401,8 @@ func WrapLine(str string, width int) string {
 	prevWord := ""
 
 	for word := range strings.SplitSeq(str, " ") {
-		wordLength := len(word)
-
 		// Preserve leading spaces which end up as empty words when split on a space.
-		if wordLength == 0 {
+		if word == "" {
 			word = " "
 		}
 
@@ -425,23 +423,10 @@ func WrapLine(str string, width int) string {
 			pos++
 		}
 
-		// If the word contains tabs, write it character by character incrementing pos as we go, except when we
-		// get to a tab character where we increment pos by the number of characters to reach the next tabstop.
-		if strings.ContainsRune(word, '\t') {
-			for _, r := range word {
-				currentLine.WriteRune(r)
+		// LineVisualWidth() is used to move pos on, since a word containing tabs is visually wider.
+		currentLine.WriteString(word)
 
-				if r == '\t' {
-					pos += tabStopWidth - (pos % tabStopWidth)
-				} else {
-					pos++
-				}
-			}
-		} else {
-			currentLine.WriteString(word)
-
-			pos += wordLength
-		}
+		pos = LineVisualWidth(pos, word)
 
 		prevWord = word
 	}

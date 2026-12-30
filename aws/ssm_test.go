@@ -1,6 +1,7 @@
 package aws_test
 
 import (
+	"bytes"
 	"context"
 	"strings"
 	"testing"
@@ -774,11 +775,19 @@ func TestSSMParameterPrint(t *testing.T) {
 
 	testTime := time.Date(2023, 1, 1, 12, 0, 0, 0, time.UTC)
 
+	const (
+		textStart = "ARN: " + testParamArn + "\nDataType: text\nDescription: Test parameter\n" +
+			"LastModifiedDate: 2023-01-01 12:00:00 +0000 UTC\nName: /test/parameter\nType: String\n"
+		jsonStart = `{"arn":"` + testParamArn + `","dataType":"text","description":"Test parameter",` +
+			`"lastModifiedDate":"2023-01-01T12:00:00Z","name":"/test/parameter","type":"String",`
+	)
+
 	tests := []struct {
 		name      string
 		param     awsutil.SSMParameter
 		hideValue bool
 		json      bool
+		expected  string
 	}{
 		{
 			name: "print text format with value",
@@ -794,6 +803,7 @@ func TestSSMParameterPrint(t *testing.T) {
 			},
 			hideValue: false,
 			json:      false,
+			expected:  textStart + "Value: test-value\nVersion: 1\n",
 		},
 		{
 			name: "print text format without value",
@@ -809,6 +819,7 @@ func TestSSMParameterPrint(t *testing.T) {
 			},
 			hideValue: true,
 			json:      false,
+			expected:  textStart + "Version: 1\n",
 		},
 		{
 			name: "print JSON format with value",
@@ -824,6 +835,7 @@ func TestSSMParameterPrint(t *testing.T) {
 			},
 			hideValue: false,
 			json:      true,
+			expected:  jsonStart + `"value":"test-value","version":1}` + "\n",
 		},
 		{
 			name: "print JSON format without value",
@@ -839,6 +851,7 @@ func TestSSMParameterPrint(t *testing.T) {
 			},
 			hideValue: true,
 			json:      true,
+			expected:  jsonStart + `"version":1}` + "\n",
 		},
 	}
 
@@ -846,15 +859,13 @@ func TestSSMParameterPrint(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			// Since Print() outputs to stdout, we'll just verify it doesn't panic.
-			// In a real implementation, you might want to capture stdout to test output.
-			defer func() {
-				if r := recover(); r != nil {
-					t.Fatalf("Print() panicked: %v", r)
-				}
-			}()
+			var out bytes.Buffer
 
-			tt.param.Print(tt.hideValue, tt.json)
+			tt.param.Print(&out, tt.hideValue, tt.json)
+
+			if out.String() != tt.expected {
+				t.Errorf("Print() = %q, expected %q", out.String(), tt.expected)
+			}
 		})
 	}
 }
