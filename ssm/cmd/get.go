@@ -112,7 +112,7 @@ func doGet(ctx context.Context, out io.Writer, opts *getOptions, args []string) 
 	par, err := aws.SSMGet(ctx, ssmClient, param, opts.full)
 	if err != nil {
 		if _, ok := errors.AsType[*types.ParameterNotFound](err); ok {
-			fmt.Fprintf(out, "Parameter %s is not found.", args[1])
+			fmt.Fprintf(out, "Parameter %s is not found.\n", args[1])
 
 			return nil
 		}
