@@ -2,8 +2,10 @@ package main
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 
+	"github.com/jim-barber-he/go/util"
 	v1 "k8s.io/api/core/v1"
 )
 
@@ -135,6 +137,69 @@ func TestGetNodeStatus(t *testing.T) {
 
 			if !reflect.DeepEqual(messages, tt.messages) {
 				t.Errorf("got %v, want %v", messages, tt.messages)
+			}
+		})
+	}
+}
+
+// setRegex sets a regex flag, unless pattern is empty.
+func setRegex(t *testing.T, value *util.RegexValue, pattern string) {
+	t.Helper()
+
+	if pattern == "" {
+		return
+	}
+
+	err := value.Set(pattern)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestFilterNodes(t *testing.T) {
+	t.Parallel()
+
+	nodes := []v1.Node{
+		{Name: "node-a", Labels: map[string]string{"kops.k8s.io/instancegroup": "spot"}},
+		{Name: "node-b", Labels: map[string]string{"kops.k8s.io/instancegroup": "nodes"}},
+		{Name: "other", Labels: map[string]string{"kops.k8s.io/instancegroup": "spot"}},
+	}
+	nodeName := func(node *v1.Node) string { return node.Name }
+	instanceGroup := func(node *v1.Node) string { return node.Labels["kops.k8s.io/instancegroup"] }
+
+	tests := []struct {
+		name     string
+		nameRe   string
+		groupRe  string
+		expected []string
+	}{
+		{name: "no flags set", expected: []string{"node-a", "node-b", "other"}},
+		{name: "name", nameRe: "^node-", expected: []string{"node-a", "node-b"}},
+		{name: "instance group", groupRe: "^spot$", expected: []string{"node-a", "other"}},
+		{name: "both", nameRe: "^node-", groupRe: "^spot$", expected: []string{"node-a"}},
+		{name: "no match", nameRe: "^missing$", expected: []string{}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var nameFlag, groupFlag util.RegexValue
+
+			setRegex(t, &nameFlag, tt.nameRe)
+			setRegex(t, &groupFlag, tt.groupRe)
+
+			got := filterNodes(
+				slices.Clone(nodes), []nodeFilter{{&nameFlag, nodeName}, {&groupFlag, instanceGroup}},
+			)
+
+			names := make([]string, 0, len(got))
+			for _, node := range got {
+				names = append(names, node.Name)
+			}
+
+			if !slices.Equal(names, tt.expected) {
+				t.Errorf("expected %v, got %v", tt.expected, names)
 			}
 		})
 	}

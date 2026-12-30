@@ -34,6 +34,18 @@ func TestFormatAge(t *testing.T) {
 			timestamp: time.Now().Add(-time.Hour * 24 * 7 * 3).Add(-time.Hour).Add(-time.Minute),
 			expected:  "3w1h",
 		},
+		{
+			timestamp: time.Now().Add(-time.Minute * 5),
+			expected:  "5m0s",
+		},
+		{
+			timestamp: time.Now().Add(-time.Hour).Add(-time.Second * 30),
+			expected:  "1h30s",
+		},
+		{
+			timestamp: time.Now().Add(-time.Hour * 25),
+			expected:  "1d1h",
+		},
 	}
 
 	for _, tt := range tests {
