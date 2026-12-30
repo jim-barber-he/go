@@ -83,7 +83,20 @@ func buildVersion() string {
 // or just the seconds if no higher time unit was above 0.
 // This differs from duration.String() in that it also handles weeks and days.
 func FormatAge(timestamp time.Time) string {
-	const maxDateStrLen = 8
+	const (
+		maxDateStrLen = 8
+		maxUnitsShown = 2
+	)
+
+	units := []struct {
+		size   int
+		suffix byte
+	}{
+		{numSecondsPerWeek, 'w'},
+		{numSecondsPerDay, 'd'},
+		{numSecondsPerHour, 'h'},
+		{numSecondsPerMinute, 'm'},
+	}
 
 	var dateStr strings.Builder
 	// Pre-allocate enough space for the string to avoid reallocations.
@@ -92,65 +105,33 @@ func FormatAge(timestamp time.Time) string {
 	duration := time.Since(timestamp).Round(time.Second)
 	seconds := int(duration.Seconds())
 
-	weeks := seconds / numSecondsPerWeek
-	seconds -= weeks * numSecondsPerWeek
+	// Seconds are shown when zero if no other unit was, or if minutes were the only unit shown.
+	shown := 0
+	showZeroSeconds := true
 
-	days := seconds / numSecondsPerDay
-	seconds -= days * numSecondsPerDay
+	for _, unit := range units {
+		count := seconds / unit.size
+		seconds -= count * unit.size
 
-	hours := seconds / numSecondsPerHour
-	seconds -= hours * numSecondsPerHour
+		if count == 0 {
+			continue
+		}
 
-	minutes := seconds / numSecondsPerMinute
-	seconds -= minutes * numSecondsPerMinute
+		dateStr.WriteString(strconv.Itoa(count))
+		dateStr.WriteByte(unit.suffix)
 
-	// When set to true, return as soon as the next non-zero time unit is set.
-	var retNext bool
-
-	if weeks > 0 {
-		dateStr.WriteString(strconv.Itoa(weeks))
-		dateStr.WriteByte('w')
-
-		retNext = true
-	}
-
-	if days > 0 {
-		dateStr.WriteString(strconv.Itoa(days))
-		dateStr.WriteByte('d')
-
-		if retNext {
+		shown++
+		if shown == maxUnitsShown {
 			return dateStr.String()
 		}
 
-		retNext = true
+		showZeroSeconds = unit.suffix == 'm'
 	}
 
-	if hours > 0 {
-		dateStr.WriteString(strconv.Itoa(hours))
-		dateStr.WriteByte('h')
-
-		if retNext {
-			return dateStr.String()
-		}
-
-		retNext = true
+	if seconds > 0 || showZeroSeconds {
+		dateStr.WriteString(strconv.Itoa(seconds))
+		dateStr.WriteByte('s')
 	}
-
-	if minutes > 0 {
-		dateStr.WriteString(strconv.Itoa(minutes))
-		dateStr.WriteByte('m')
-
-		if retNext {
-			return dateStr.String()
-		}
-	}
-
-	if retNext && seconds == 0 {
-		return dateStr.String()
-	}
-
-	dateStr.WriteString(strconv.Itoa(seconds))
-	dateStr.WriteByte('s')
 
 	return dateStr.String()
 }

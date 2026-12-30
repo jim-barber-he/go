@@ -41,6 +41,15 @@ func (f *filePath) Set(s string) error {
 func (f *filePath) String() string { return string(*f) }
 func (f *filePath) Type() string   { return "filename" }
 
+// podFilter is a regex flag and the pod field it is matched against.
+// The field function returns false if the field cannot be found for the pod.
+// If exclude is true, pods that match are removed instead of those that don't.
+type podFilter struct {
+	regex   *util.RegexValue
+	field   func(pod *v1.Pod) (string, bool)
+	exclude bool
+}
+
 // tableRow represents a row in the output table.
 type tableRow struct {
 	Namespace string `title:"NAMESPACE,omitempty"`
@@ -121,23 +130,12 @@ func main() {
 func run(opts options) error {
 	// CPU profiling.
 	if opts.profileCPU != "" {
-		file, err := os.Create(string(opts.profileCPU))
+		stopCPUProfile, err := startCPUProfile(string(opts.profileCPU))
 		if err != nil {
-			return fmt.Errorf("failed to create CPU profile file: %w", err)
-		}
-		defer func(fp *os.File) {
-			err := fp.Close()
-			if err != nil {
-				log.Println(err)
-			}
-		}(file)
-
-		err = pprof.StartCPUProfile(file)
-		if err != nil {
-			return fmt.Errorf("failed to start CPU profile: %w", err)
+			return err
 		}
 
-		defer pprof.StopCPUProfile()
+		defer stopCPUProfile()
 	}
 
 	ctx := context.Background()
@@ -160,94 +158,70 @@ func run(opts options) error {
 	}
 
 	// Remove pods that don't match the various filtering options.
-	podItems := pods.Items
+	pods.Items = filterPods(pods.Items, podFilters(&opts, nodes))
 
-	// If the --instance-group option was passed, then filter out the pods that aren't on nodes matching regex.
-	if groupRegex := opts.instanceGroup.Regexp(); groupRegex != nil {
-		podItems = slices.DeleteFunc(podItems, func(pod v1.Pod) bool {
-			node, ok := nodes[pod.Spec.NodeName]
-			if !ok {
-				return true
-			}
-
-			return !groupRegex.MatchString(k8s.NodeInstanceGroup(node))
-		})
-	}
-
-	// If the --ip option was passed, then filter out the pod IPs that don't match.
-	if re := opts.ip.Regexp(); re != nil {
-		podItems = slices.DeleteFunc(podItems, func(pod v1.Pod) bool {
-			return !re.MatchString(pod.Status.PodIP)
-		})
-	}
-
-	// If the --name option was passed, then filter out the pod names that don't match.
-	if re := opts.name.Regexp(); re != nil {
-		podItems = slices.DeleteFunc(podItems, func(pod v1.Pod) bool {
-			return !re.MatchString(pod.Name)
-		})
-	}
-
-	// If the --node option was passed, then filter out the pods that aren't on nodes whos names don't match the
-	// regex.
-	if re := opts.node.Regexp(); re != nil {
-		podItems = slices.DeleteFunc(podItems, func(pod v1.Pod) bool {
-			return !re.MatchString(pod.Spec.NodeName)
-		})
-	}
-
-	// If the --not-name option was passed, then filter out the pod names that match.
-	if re := opts.notName.Regexp(); re != nil {
-		podItems = slices.DeleteFunc(podItems, func(pod v1.Pod) bool {
-			return re.MatchString(pod.Name)
-		})
-	}
-
-	// If the --not-status option was passed, then filter out the pods that match.
-	if re := opts.notStatus.Regexp(); re != nil {
-		podItems = slices.DeleteFunc(podItems, func(pod v1.Pod) bool {
-			return re.MatchString(k8s.PodDetails(&pod).Status)
-		})
-	}
-
-	// If the --status option was passed, then filter out the pods that don't match.
-	if re := opts.status.Regexp(); re != nil {
-		podItems = slices.DeleteFunc(podItems, func(pod v1.Pod) bool {
-			return !re.MatchString(k8s.PodDetails(&pod).Status)
-		})
-	}
-
-	if len(podItems) == 0 {
+	if len(pods.Items) == 0 {
 		return fmt.Errorf("%w: No pods found matching the options passed", errNoPodsFound)
 	}
-
-	pods.Items = podItems
 
 	// Build and display the table for each pod.
 	buildAndDisplayTable(pods, nodes, opts.allNamespaces, opts.noHeaders)
 
 	// Memory profiling.
 	if opts.profileMemory != "" {
-		file, err := os.Create(string(opts.profileMemory))
-		if err != nil {
-			return fmt.Errorf("failed to create memory profile file: %w", err)
-		}
-		defer func(fp *os.File) {
-			err := fp.Close()
-			if err != nil {
-				log.Println(err)
-			}
-		}(file)
-		// Get up-to-date statistics.
-		runtime.GC()
-
-		err = pprof.WriteHeapProfile(file)
-		if err != nil {
-			return fmt.Errorf("failed to write memory profile: %w", err)
-		}
+		return writeMemoryProfile(string(opts.profileMemory))
 	}
 
 	return nil
+}
+
+// startCPUProfile starts writing a CPU profile to the named file.
+// It returns a function that stops the profile and closes the file.
+func startCPUProfile(path string) (func(), error) {
+	file, err := os.Create(path) //nolint:gosec // The user chooses the file with a --profile-* flag.
+	if err != nil {
+		return nil, fmt.Errorf("failed to create CPU profile file: %w", err)
+	}
+
+	err = pprof.StartCPUProfile(file)
+	if err != nil {
+		closeFile(file)
+
+		return nil, fmt.Errorf("failed to start CPU profile: %w", err)
+	}
+
+	return func() {
+		pprof.StopCPUProfile()
+		closeFile(file)
+	}, nil
+}
+
+// writeMemoryProfile writes a heap profile to the named file.
+func writeMemoryProfile(path string) error {
+	file, err := os.Create(path) //nolint:gosec // The user chooses the file with a --profile-* flag.
+	if err != nil {
+		return fmt.Errorf("failed to create memory profile file: %w", err)
+	}
+
+	defer closeFile(file)
+
+	// Get up-to-date statistics.
+	runtime.GC()
+
+	err = pprof.WriteHeapProfile(file)
+	if err != nil {
+		return fmt.Errorf("failed to write memory profile: %w", err)
+	}
+
+	return nil
+}
+
+// closeFile closes a file, logging any error.
+func closeFile(file *os.File) {
+	err := file.Close()
+	if err != nil {
+		log.Println(err)
+	}
 }
 
 // buildAndDisplayTable builds the table from the pods (with some node details for the pod) and displays it.
@@ -298,23 +272,74 @@ func createTableRow(pod *v1.Pod, nodes map[string]*v1.Node, allNamespaces bool) 
 		row.IP = "?"
 	}
 
-	node := pod.Spec.NodeName
-	if node != "" {
-		row.Node = node
-		if nodeInfo, ok := nodes[node]; ok {
-			if k8s.NodeIsSpot(nodeInfo) {
-				row.Spot = tick
-			} else {
-				row.Spot = "x"
-			}
+	nodeName := pod.Spec.NodeName
+	nodeInfo, nodeKnown := nodes[nodeName]
 
-			row.AZ = k8s.NodeAZ(nodeInfo)
-		} else {
-			row.Node += " (gone)"
+	switch {
+	case nodeName == "":
+		// The pod has not been scheduled to a node yet.
+	case !nodeKnown:
+		row.Node = nodeName + " (gone)"
+	default:
+		row.Node = nodeName
+		row.AZ = k8s.NodeAZ(nodeInfo)
+
+		row.Spot = "x"
+		if k8s.NodeIsSpot(nodeInfo) {
+			row.Spot = tick
 		}
 	}
 
 	return row
+}
+
+// filterPods removes the pods that don't match the regexes of the flags that were set, or that do match for exclude
+// filters.
+// Pods are also removed if a filter's field cannot be found for them.
+func filterPods(pods []v1.Pod, filters []podFilter) []v1.Pod {
+	for _, filter := range filters {
+		if re := filter.regex.Regexp(); re != nil {
+			pods = slices.DeleteFunc(pods, func(pod v1.Pod) bool {
+				value, ok := filter.field(&pod)
+
+				return !ok || re.MatchString(value) == filter.exclude
+			})
+		}
+	}
+
+	return pods
+}
+
+// podField adapts a function that returns a pod field for use in a podFilter, where the field is always found.
+func podField(field func(pod *v1.Pod) string) func(pod *v1.Pod) (string, bool) {
+	return func(pod *v1.Pod) (string, bool) {
+		return field(pod), true
+	}
+}
+
+// podFilters returns the filters for the pod filtering flags.
+// The instance group filter removes pods whose node is not in nodes.
+func podFilters(opts *options, nodes map[string]*v1.Node) []podFilter {
+	instanceGroup := func(pod *v1.Pod) (string, bool) {
+		node, ok := nodes[pod.Spec.NodeName]
+		if !ok {
+			return "", false
+		}
+
+		return k8s.NodeInstanceGroup(node), true
+	}
+	name := podField(func(pod *v1.Pod) string { return pod.Name })
+	status := podField(func(pod *v1.Pod) string { return k8s.PodDetails(pod).Status })
+
+	return []podFilter{
+		{regex: &opts.instanceGroup, field: instanceGroup},
+		{regex: &opts.ip, field: podField(func(pod *v1.Pod) string { return pod.Status.PodIP })},
+		{regex: &opts.name, field: name},
+		{regex: &opts.node, field: podField(func(pod *v1.Pod) string { return pod.Spec.NodeName })},
+		{regex: &opts.notName, field: name, exclude: true},
+		{regex: &opts.notStatus, field: status, exclude: true},
+		{regex: &opts.status, field: status},
+	}
 }
 
 // fetchNodesAndPods fetches the list of nodes and pods in parallel.

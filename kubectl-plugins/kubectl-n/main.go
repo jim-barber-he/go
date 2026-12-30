@@ -24,6 +24,12 @@ import (
 
 const tick = "\u2713"
 
+// nodeFilter is a regex flag and the node field it is matched against.
+type nodeFilter struct {
+	regex *util.RegexValue
+	field func(node *v1.Node) string
+}
+
 // tableRow represents a row in the output table.
 type tableRow struct {
 	Name          string `title:"NAME"`
@@ -83,58 +89,39 @@ func main() {
 		log.Fatalf("Error listing nodes: %v", err)
 	}
 
-	// Remove pods that don't match the various filtering options.
-	nodeItems := nodes.Items
+	// Remove nodes that don't match the various filtering options.
+	nodes.Items = filterNodes(nodes.Items, []nodeFilter{
+		{&arch, func(node *v1.Node) string { return node.Status.NodeInfo.Architecture }},
+		{&instanceGroup, k8s.NodeInstanceGroup},
+		{&instanceType, func(node *v1.Node) string { return node.Labels["node.kubernetes.io/instance-type"] }},
+		{&ip, func(node *v1.Node) string { return node.Annotations["alpha.kubernetes.io/provided-node-ip"] }},
+		{&name, func(node *v1.Node) string { return node.Name }},
+	})
 
-	if re := arch.Regexp(); re != nil {
-		nodeItems = slices.DeleteFunc(nodeItems, func(node v1.Node) bool {
-			return !re.MatchString(node.Status.NodeInfo.Architecture)
-		})
-	}
-
-	if re := instanceGroup.Regexp(); re != nil {
-		nodeItems = slices.DeleteFunc(nodeItems, func(node v1.Node) bool {
-			return !re.MatchString(k8s.NodeInstanceGroup(&node))
-		})
-	}
-
-	if re := instanceType.Regexp(); re != nil {
-		nodeItems = slices.DeleteFunc(nodeItems, func(node v1.Node) bool {
-			return !re.MatchString(node.Labels["node.kubernetes.io/instance-type"])
-		})
-	}
-
-	if re := ip.Regexp(); re != nil {
-		nodeItems = slices.DeleteFunc(nodeItems, func(node v1.Node) bool {
-			return !re.MatchString(node.Annotations["alpha.kubernetes.io/provided-node-ip"])
-		})
-	}
-
-	if re := name.Regexp(); re != nil {
-		nodeItems = slices.DeleteFunc(nodeItems, func(node v1.Node) bool {
-			return !re.MatchString(node.Name)
-		})
-	}
-
-	if len(nodeItems) == 0 {
+	if len(nodes.Items) == 0 {
 		log.Fatal("No nodes found")
 	}
 
-	nodes.Items = nodeItems
+	displayNodes(nodes.Items, *wide, *unhealthy, *noHeaders)
+}
 
+// displayNodes displays the nodes in a table sorted by instance group, AZ and name, followed by any warning messages
+// for them.
+// If unhealthy is true, nodes that are OK are left out of the table.
+func displayNodes(nodes []v1.Node, wide, unhealthy, noHeaders bool) {
 	var tbl texttable.Table[*tableRow]
 
 	warnings := make(map[string][]string)
 
-	for _, node := range nodes.Items {
-		row := createTableRow(&node, *wide)
+	for _, node := range nodes {
+		row := createTableRow(&node, wide)
 
 		// Keep track of any warning messages for the node and a status to reflect if there are problems.
 		status, messages := getNodeStatus(node.Status.Conditions)
 		warnings[node.Name] = messages
 
 		// If the --unhealthy flag is set don't include nodes that are OK.
-		if *unhealthy && status == tick {
+		if unhealthy && status == tick {
 			continue
 		}
 
@@ -159,7 +146,7 @@ func main() {
 	})
 
 	// Display the table.
-	if *noHeaders {
+	if noHeaders {
 		tbl.WriteNoHeaders()
 	} else {
 		tbl.Write()
@@ -212,6 +199,19 @@ func createTableRow(node *v1.Node, wide bool) tableRow {
 	row.InstanceGroup = k8s.NodeInstanceGroup(node)
 
 	return row
+}
+
+// filterNodes removes the nodes that don't match the regexes of the flags that were set.
+func filterNodes(nodes []v1.Node, filters []nodeFilter) []v1.Node {
+	for _, filter := range filters {
+		if re := filter.regex.Regexp(); re != nil {
+			nodes = slices.DeleteFunc(nodes, func(node v1.Node) bool {
+				return !re.MatchString(filter.field(&node))
+			})
+		}
+	}
+
+	return nodes
 }
 
 // getNodeStatus looks at the conditions of a node and returns the node's status and any associated warning messages.
