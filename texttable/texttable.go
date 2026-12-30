@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"text/tabwriter"
 )
@@ -41,40 +42,101 @@ func (t *Table[R]) WriteNoHeaders(w ...io.Writer) {
 	t.write(false, w...)
 }
 
+// column describes a table column: the index path of its struct field, its title, and whether it can be omitted.
+type column struct {
+	index     []int
+	title     string
+	omitEmpty bool
+}
+
+// columns returns the table's columns from the exported struct fields of the row type that have a `title` tag.
+// The row type can be a struct or a pointer to a struct, and fields of embedded structs are included.
+func columns(rowType reflect.Type) []column {
+	if rowType.Kind() == reflect.Pointer {
+		rowType = rowType.Elem()
+	}
+
+	if rowType.Kind() != reflect.Struct {
+		return nil
+	}
+
+	var cols []column
+
+	for _, structField := range reflect.VisibleFields(rowType) {
+		tag, ok := structField.Tag.Lookup("title")
+		if !ok || structField.Anonymous || !structField.IsExported() {
+			continue
+		}
+
+		title, option, _ := strings.Cut(tag, ",")
+		cols = append(cols, column{index: structField.Index, title: title, omitEmpty: option == "omitempty"})
+	}
+
+	return cols
+}
+
+// field returns the value of a column's field in a row, following pointers, or an invalid value if there is none.
+func field(row reflect.Value, col column) reflect.Value {
+	value, err := row.FieldByIndexErr(col.index)
+	if err != nil {
+		return reflect.Value{}
+	}
+
+	return reflect.Indirect(value)
+}
+
+// cell returns the text to display for a column in a row.
+func cell(row reflect.Value, col column) string {
+	value := field(row, col)
+	if !value.IsValid() {
+		return ""
+	}
+
+	return fmt.Sprint(value.Interface())
+}
+
+// isEmptyColumn reports whether a column's field has its zero value in every row.
+func isEmptyColumn(rows []reflect.Value, col column) bool {
+	for _, row := range rows {
+		value := field(row, col)
+		if value.IsValid() && !value.IsZero() {
+			return false
+		}
+	}
+
+	return true
+}
+
+// rowValues returns the struct values of the rows, following pointers and skipping nil rows.
+func rowValues[R any](rows []R) []reflect.Value {
+	values := make([]reflect.Value, 0, len(rows))
+
+	for _, row := range rows {
+		value := reflect.Indirect(reflect.ValueOf(row))
+		if value.IsValid() {
+			values = append(values, value)
+		}
+	}
+
+	return values
+}
+
 // Write the table to an io.Writer. If no io.Writer is provided, it defaults to os.Stdout.
 // The headers bool defines if the table headers row is included in the output or not.
+// Columns tagged with `omitempty` are left out when they are empty in every row, and nil rows are skipped.
 func (t *Table[R]) write(headers bool, w ...io.Writer) {
-	if len(t.Rows) == 0 {
+	// Use reflection on the row type to determine what columns are in the table.
+	cols := columns(reflect.TypeFor[R]())
+	rows := rowValues(t.Rows)
+
+	if len(cols) == 0 || len(rows) == 0 {
 		return
 	}
 
-	// Using the first row of the table, use reflection to determine what fields are in the table row.
-	val := reflect.ValueOf(t.Rows[0]).Elem()
-	fields := reflect.VisibleFields(val.Type())
-	numFields := len(fields)
-
-	// Create a slice to determine which fields to omit from the output.
-	// Initially any struct field with the `omitempty` tag is set to true to be omitted.
-	omit := make([]bool, numFields)
-
-	for i, sf := range fields {
-		titleArray := strings.Split(sf.Tag.Get("title"), ",")
-		if len(titleArray) > 1 && titleArray[1] == "omitempty" {
-			omit[i] = true
-		}
-	}
-	// For any field set to be omitted, don't omit it if it has a value set in any of its rows.
-	for i := range omit {
-		if omit[i] {
-			for _, row := range t.Rows {
-				if reflect.ValueOf(row).Elem().Field(i).String() != "" {
-					omit[i] = false
-
-					break
-				}
-			}
-		}
-	}
+	// Omit any column with the `omitempty` tag that has no value set in any of its rows.
+	cols = slices.DeleteFunc(cols, func(col column) bool {
+		return col.omitEmpty && isEmptyColumn(rows, col)
+	})
 
 	// Set where to output to.
 	out := io.Writer(os.Stdout)
@@ -85,32 +147,21 @@ func (t *Table[R]) write(headers bool, w ...io.Writer) {
 	// Create a tab writer to display the table. Each row needs to consist of tab separated strings.
 	writer := tabwriter.NewWriter(out, tableMinWidth, tableTabWidth, tablePadding, tablePadChar, tableFlags)
 
-	var line []string
+	line := make([]string, len(cols))
 
 	if headers {
-		// Add the title row of the table skipping any `omitempty` columns where all its values are empty.
-		for i, sf := range fields {
-			if omit[i] {
-				continue
-			}
-
-			line = append(line, strings.Split(sf.Tag.Get("title"), ",")[0])
+		// Add the title row of the table.
+		for i, col := range cols {
+			line[i] = col.title
 		}
 
 		fmt.Fprintln(writer, strings.Join(line, "\t"))
 	}
 
-	// Add the table rows skipping any `omitempty` columns where all its values are empty.
-	for _, row := range t.Rows {
-		line = nil
-		val = reflect.ValueOf(row).Elem()
-
-		for i := range numFields {
-			if omit[i] {
-				continue
-			}
-
-			line = append(line, val.Field(i).String())
+	// Add the table rows.
+	for _, row := range rows {
+		for i, col := range cols {
+			line[i] = cell(row, col)
 		}
 
 		fmt.Fprintln(writer, strings.Join(line, "\t"))
