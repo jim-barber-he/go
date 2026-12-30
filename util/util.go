@@ -30,8 +30,20 @@ const (
 	numSecondsPerDay    = 24 * numSecondsPerHour
 	numSecondsPerWeek   = 7 * numSecondsPerDay
 
-	tabStopWidth = 8
+	killWaitDelay      = 10 * time.Second
+	signalExitCodeBase = 128
+	tabStopWidth       = 8
 )
+
+// SignalError is the cause given when a context is cancelled because the process received a signal.
+type SignalError struct {
+	Signal syscall.Signal
+}
+
+// Error returns a description of the signal that was received.
+func (e SignalError) Error() string {
+	return e.Signal.String() + " signal received"
+}
 
 // DisplayVersion prints the version of the application to stdout.
 func DisplayVersion(app string) {
@@ -298,26 +310,60 @@ func RunWithTimeout(ctx context.Context, timeout int, command string, args ...st
 	process.Stdout = os.Stdout
 	process.Stderr = os.Stderr
 	process.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	process.Cancel = func() error {
+		return syscall.Kill(-process.Process.Pid, cancelSignal(ctx))
+	}
+	process.WaitDelay = killWaitDelay
 
 	err := process.Run()
-	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		err := syscall.Kill(-process.Process.Pid, syscall.SIGKILL)
-		if err != nil {
-			log.Println("Failed to kill process:", err)
-		}
+	if ctx.Err() != nil && process.Process != nil {
+		killProcessGroup(process.Process.Pid)
+	}
 
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return ExitCodeProcessKilled, errCommandTimedOut
 	}
 
 	if err != nil {
 		if exitError, ok := errors.AsType[*exec.ExitError](err); ok {
-			return exitError.ExitCode(), fmt.Errorf("process exited with error: %w", exitError)
+			return exitCodeOf(exitError), fmt.Errorf("process exited with error: %w", exitError)
 		}
 
 		return 1, fmt.Errorf("process run error: %w", err)
 	}
 
 	return 0, nil
+}
+
+// cancelSignal returns the signal to send to a command when its context is done: SIGKILL if it timed out, the signal
+// that cancelled the context if there was one, or else SIGTERM.
+func cancelSignal(ctx context.Context) syscall.Signal {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return syscall.SIGKILL
+	}
+
+	if sigErr, ok := errors.AsType[SignalError](context.Cause(ctx)); ok {
+		return sigErr.Signal
+	}
+
+	return syscall.SIGTERM
+}
+
+// exitCodeOf returns the exit code of a command, or 128 plus the signal number if a signal killed it, as shells do.
+func exitCodeOf(exitError *exec.ExitError) int {
+	if status, ok := exitError.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+		return signalExitCodeBase + int(status.Signal())
+	}
+
+	return exitError.ExitCode()
+}
+
+// killProcessGroup kills any processes still left in a command's process group.
+func killProcessGroup(pid int) {
+	err := syscall.Kill(-pid, syscall.SIGKILL)
+	if err != nil && !errors.Is(err, syscall.ESRCH) {
+		log.Println("Failed to kill process:", err)
+	}
 }
 
 // TerminalSize tries to return the character dimensions of the terminal.

@@ -48,6 +48,15 @@ And also it is an exercise in me learning Golang.
 - = `202` Failure (cronlock timeout)
 - < `200` Success (acquired lock, executed your command), passes the exit code of your command
 
+## Signals
+
+If golock receives `SIGHUP`, `SIGINT` (e.g. Ctrl+C) or `SIGTERM`, it passes the same signal on to the command and any
+processes it started.
+Anything still running 10 seconds later is killed with `kill -9`.
+The lock is then released after `CRONLOCK_GRACE` as usual.
+golock exits with the command's exit code, which is 128 plus the signal number if the signal killed it
+(e.g. `130` for `SIGINT`, `143` for `SIGTERM`).
+
 ## Examples
 
 ### Single server
